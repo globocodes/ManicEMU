@@ -257,7 +257,7 @@ class ICloudSettingView: BaseView {
         view.dataSource = self
         view.delegate = self
         view.isFocusable = true
-        view.contentInset = .insets(bottom: UIDevice.isPad ? (R.Size.ContentInsetBottom + R.Size.HomeTabBarSize.height + R.Size.ContentSpaceLarge) : R.Size.ContentInsetBottom)
+        view.contentInset = .insets(bottom: UIDevice.isPad ? (R.Size.ContentInsetBottom(window: hostingWindow) + R.Size.HomeTabBarSize.height + R.Size.ContentSpaceLarge) : R.Size.ContentInsetBottom(window: hostingWindow))
         return view
     }()
     
@@ -280,7 +280,7 @@ class ICloudSettingView: BaseView {
             if showClose {
                 make.top.equalToSuperview().offset(R.Size.SheetGrabberTopInset)
             } else {
-                make.top.equalToSuperview().offset(R.Size.ContentInsetTop)
+                make.top.equalToSuperview().offset(R.Size.ContentInsetTop(window: hostingWindow))
             }
             make.height.equalTo(R.Size.NavigationHeight)
         }
@@ -360,7 +360,7 @@ extension ICloudSettingView: UICollectionViewDataSource {
             }
         }
         cell.enableSwitchButton.onDisableTap {
-            topViewController()?.present(PurchaseViewController(featuresType: .iCloud), animated: true)
+            topViewController(in: hostingWindowScene)?.present(PurchaseViewController(featuresType: .iCloud), animated: true)
         }
          
         

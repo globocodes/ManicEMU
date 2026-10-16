@@ -37,7 +37,7 @@ class GameListLandscapeView: BaseView {
             guard let view = PlayHistoryView.show() else { return }
             view.didTapGame = { [weak self] game in
                 guard let self else { return }
-                game.handleTapAction()
+                game.handleTapAction(in: self.hostingWindowScene)
             }
         }
         return view
@@ -133,7 +133,7 @@ class GameListLandscapeView: BaseView {
         let view = ASButtonView(button)
         view.didTapButton = { [weak self] in
             guard let self, let game = self.focusedGame else { return }
-            game.handleTapAction(forceQuick: true)
+            game.handleTapAction(forceQuick: true, in: self.hostingWindowScene)
         }
         return view
     }()
@@ -269,7 +269,7 @@ class GameListLandscapeView: BaseView {
         navigationView.snp.makeConstraints { make in
             make.leading.trailing.equalToSuperview()
             make.height.equalTo(R.Size.NavigationHeight)
-            make.top.equalToSuperview().offset(R.Size.ContentInsetTop)
+            make.top.equalToSuperview().offset(R.Size.ContentInsetTop(window: hostingWindow))
         }
         
         navigationView.addSubview(filterButton)
@@ -789,7 +789,7 @@ class GameListLandscapeView: BaseView {
                         self.showDynamicBackgroundSheet()
                     }, cancelHandle: { [weak self] in
                         self?.showDynamicBackgroundSheet()
-                    })
+                    }, in: self.hostingWindowScene)
                 })
             }
             return .dismiss()
@@ -860,7 +860,7 @@ class GameListLandscapeView: BaseView {
                         self.showBackgroundMusicSheet()
                     }, cancelHandle: { [weak self] in
                         self?.showBackgroundMusicSheet()
-                    })
+                    }, in: self.hostingWindowScene)
                 })
             }
             return .dismiss()
@@ -1368,7 +1368,7 @@ extension GameListLandscapeView: UICollectionViewDataSource {
             let carouselHeight = carouselView.bounds.height > 0 ? carouselView.bounds.height : 300
             return max(carouselHeight - GameLandscapeCarouselCell.infoPanelReserve - R.Size.ContentSpaceLarge, 100)
         } else {
-            return R.Size.WindowHeight/3
+            return R.Size.ApplicationWindowSize.height/3
         }
     }
     
@@ -1414,7 +1414,7 @@ extension GameListLandscapeView: UICollectionViewDelegate {
             carouselLayout.setCurrentPage(indexPath.row)
         } else if let game = focusedGame {
             UIDevice.generateHaptic()
-            game.handleTapAction()
+            game.handleTapAction(in: hostingWindowScene)
         }
     }
     

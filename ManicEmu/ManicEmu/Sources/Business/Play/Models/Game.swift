@@ -1583,7 +1583,9 @@ class Game: Object, ObjectUpdatable {
         return .S60v3
     }
     
-    func handleTapAction(forceQuick: Bool = false, saveState: GameSaveState? = nil) {
+    func handleTapAction(forceQuick: Bool = false,
+                         saveState: GameSaveState? = nil,
+                         in scene: UIWindowScene?) {
         if isNDSHomeMenuGame {
             let biosCompletion = gameType.isNDSBiosComplete()
             if (id == Game.DsHomeMenuPrimaryKey && !biosCompletion.isDSComplete) ||
@@ -1591,12 +1593,12 @@ class Game: Object, ObjectUpdatable {
                 //弹出bios导入页面
                 BIOSSelectionView.show(gameType: gameType)
             } else {
-                PlayViewController.startGame(game: self, saveState: saveState)
+                PlayViewController.startGame(game: self, saveState: saveState, in: scene)
             }
         } else if isSymbianHomeMenu {
             SymbianFirmwareView.show()
         } else if Settings.defalut.quickGame || forceQuick {
-            PlayViewController.startGame(game: self, saveState: saveState)
+            PlayViewController.startGame(game: self, saveState: saveState, in: scene)
         } else {
             if gameType == .unknown {
                 PlatformSelectionView.show(games: [self])

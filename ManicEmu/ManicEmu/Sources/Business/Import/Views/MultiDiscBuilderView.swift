@@ -87,7 +87,7 @@ class MultiDiscBuilderView: BaseView {
                 if let index {
                     //share m3u file
                     if let url = self.generateM3uFile() {
-                        ShareManager.shareFile(fileUrl: url)
+                        ShareManager.shareFile(fileUrl: url, in: self.hostingWindowScene)
                     } else {
                         UIView.makeToast(message: R.string.localizable.generateM3uFailed())
                     }
@@ -112,7 +112,7 @@ class MultiDiscBuilderView: BaseView {
         view.dragInteractionEnabled = true
         view.dragDelegate = self
         view.dropDelegate = self
-        let bottom = (UIDevice.isPad ? (R.Size.ContentInsetBottom + R.Size.HomeTabBarSize.height + R.Size.ContentSpaceLarge) : R.Size.ContentInsetBottom) + R.Size.ItemHeightMedium + R.Size.ContentSpaceMedium
+        let bottom = (UIDevice.isPad ? (R.Size.ContentInsetBottom(window: hostingWindow) + R.Size.HomeTabBarSize.height + R.Size.ContentSpaceLarge) : R.Size.ContentInsetBottom(window: hostingWindow)) + R.Size.ItemHeightMedium + R.Size.ContentSpaceMedium
         view.contentInset = .insets(top: R.Size.ContentSpaceSmall,
                                     bottom: bottom)
         return view
@@ -155,7 +155,7 @@ class MultiDiscBuilderView: BaseView {
         addToLibraryButton.snp.makeConstraints { make in
             make.leading.trailing.equalToSuperview().inset(R.Size.ContentSpaceHuge)
             make.height.equalTo(R.Size.ItemHeightMedium)
-            make.bottom.equalToSuperview().offset(-R.Size.ContentInsetBottom-R.Size.ContentSpaceMedium)
+            make.bottom.equalToSuperview().offset(-R.Size.ContentInsetBottom(window: hostingWindow)-R.Size.ContentSpaceMedium)
         }
     }
     
@@ -197,7 +197,7 @@ class MultiDiscBuilderView: BaseView {
                     urls.append(subItem)
                 }
             }
-            FilesImporter.importFiles(urls: urls)
+            FilesImporter.importFiles(urls: urls, in: hostingWindowScene)
             hasAddToLibrary = true
         } else {
             UIView.makeToast(message: R.string.localizable.generateM3uFailed())
@@ -345,7 +345,7 @@ extension MultiDiscBuilderView: UICollectionViewDelegate {
                         UIView.makeToast(message: R.string.localizable.multiDiscImportErrorMissing())
                     }
                 }
-            }
+            }, in: hostingWindowScene)
         }
     }
 }
