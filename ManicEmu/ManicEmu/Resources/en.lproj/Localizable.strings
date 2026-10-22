@@ -1138,3 +1138,5 @@ Press the controller button to complete mapping...";
 "JitAutoEnableOnLaunch" = "Enable JIT on Launch";
 "JitAutoEnableOnLaunchDesc" = "Make sure the debug environment is ready before launching the app.";
 "JitSupportedDesc" = "Cores that support JIT: %@";
+
+"TabletopModeDetected" = "Fold the device and rotate to portrait to enter Tabletop Mode.";

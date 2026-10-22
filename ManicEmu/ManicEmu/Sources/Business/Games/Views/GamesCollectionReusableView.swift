@@ -122,7 +122,7 @@ class GamesCollectionReusableView: UICollectionReusableView {
         }
         
         gamesCountButton.setTitleString("\(gamesCount) \(R.string.localizable.tabbarTitleGames())")
-        if UIDevice.isPhone, self.prefferedLayoutStyle == .landscape {
+        if UIDevice.isPhone, self.preferredLayoutStyle == .landscape {
             gamesCountButton.setIcon(nil)
         } else {
             gamesCountButton.setIcon(.symbol(isFolded ? .chevronDown : .chevronUp, colors: [R.Color.LabelSecondary]))

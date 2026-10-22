@@ -1133,3 +1133,5 @@
 "JitAutoEnableOnLaunch" = "启动时开启 JIT";
 "JitAutoEnableOnLaunchDesc" = "请确保启动应用前调试环境已就绪。";
 "JitSupportedDesc" = "支持 JIT 的核心：%@";
+
+"TabletopModeDetected" = "折叠并将屏幕转为竖屏，即可进入 Tabletop 模式。";
