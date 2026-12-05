@@ -29,6 +29,16 @@
 //                  CARPET_PEDDLER / GYPSY; m_event_schedule.c_inc gives
 //                  each its hours.
 //
+//  Towns down the line (better-games towns_travel / towns_home, m_towns.h):
+//    a card can hold up to three towns, each a town file of the same
+//    layout: "DobutsunomoriP_MURA" (the home town, retail's name),
+//    "…MURA2" and "…MURA3", plus a one-block index "DobutsunomoriP_TOWNS"
+//    (mTw_index_c, 0x9C bytes, magic 'TWN1', flat sum 0) whose
+//    `last_saved` is the town the title screen opens. The reader follows
+//    it by the game's own rule (mTw_last_saved): that town when its record
+//    exists and somebody owns a house there, else the home town. A card
+//    without an index is a retail card: one town.
+//
 //  Confirmed on the operator's iPad 2026-10-17: the core writes a GCI folder,
 //  `USA/Card A/01-GAFE-DobutsunomoriP_MURA.gci` (0x40 header + 0x72000),
 //  both copies valid, and the file on disk carried the roll made during the
@@ -103,12 +113,16 @@ struct ACTownSave: Equatable {
     /// Town Day's day of July, or nil when unset.
     let townDay: Int?
     /// The first player's birthday.
-    let birthday: ACMonthDay?
+    var birthday: ACMonthDay?
     let special: SpecialVisit?
     let weekly: WeeklyVisit?
 
     /// Which copy of the town file this came from (0 main, 1 backup).
     let copyIndex: Int
+
+    /// Which town of the card this is: 0 the home town, 1 and 2 the towns
+    /// down the line (`…MURA2`, `…MURA3`).
+    var townNumber: Int = 0
 
     /// The save-driven dates in the form the calendar takes.
     func calendarInfo(calendar: Calendar) -> ACSaveCalendarInfo {
@@ -179,6 +193,57 @@ struct ACVisit: Equatable {
     let endHour: Int
 }
 
+// MARK: - The card's list of towns
+
+/// `mTw_index_c` (better-games m_towns.h): which towns a card holds and the
+/// one last saved in. Nil when the sector is not a list that checks.
+struct ACTownIndex: Equatable {
+    struct Town: Equatable {
+        /// A record was written for this town.
+        let exists: Bool
+        /// Bit n: the home town's resident n owns a house here.
+        let owners: UInt8
+        let name: String
+        let landID: UInt16
+    }
+
+    static let size = 0x9C
+    static let townSize = 0x30
+    static let maxTowns = 3
+
+    let townCount: Int
+    /// The town a resident last saved in (`last_saved`).
+    let lastSaved: Int
+    let towns: [Town]
+
+    init?(sector: Data) {
+        guard sector.count >= Self.size else { return nil }
+        let record = Data(sector.prefix(Self.size))
+        guard Array(record.prefix(4)) == Array("TWN1".utf8), record[4] == 1,
+              (1...Self.maxTowns).contains(Int(record[5])),
+              ACSaveReader.flatSum(record) == 0 else { return nil }
+        townCount = Int(record[5])
+        lastSaved = Int(record[6])
+        var towns: [Town] = []
+        for t in 0 ..< Self.maxTowns {
+            let base = 8 + t * Self.townSize
+            towns.append(Town(exists: record[base] != 0,
+                              owners: record[base + 2],
+                              name: ACSaveReader.decodeName(record[base + 4 ..< base + 12]),
+                              landID: ACSaveReader.be16(record, base + 0x0C)))
+        }
+        self.towns = towns
+    }
+
+    /// `mTw_last_saved`: the town the title opens. The one last saved in
+    /// while its record stands and somebody owns a house there, else the
+    /// home town.
+    var openingTown: Int {
+        guard lastSaved > 0, lastSaved < Self.maxTowns, towns[lastSaved].exists, towns[lastSaved].owners != 0 else { return 0 }
+        return lastSaved
+    }
+}
+
 // MARK: - Reader
 
 enum ACSaveReader {
@@ -218,6 +283,11 @@ enum ACSaveReader {
 
     static let gameCode = "GAFE"
     static let townFileName = "DobutsunomoriP_MURA"
+    /// The town files of one card, by town number (`l_tw_file`).
+    static let townFileNames = ["DobutsunomoriP_MURA", "DobutsunomoriP_MURA2", "DobutsunomoriP_MURA3"]
+    /// The list of the card's towns (`l_tw_index_file`), one block.
+    static let indexFileName = "DobutsunomoriP_TOWNS"
+    static let indexFileSize = 0x2000
     static let townFileSize = 0x72000
     static let gciHeaderSize = 0x40
     static let saveSize = 0x26000
@@ -315,20 +385,77 @@ enum ACSaveReader {
         return try? handle.read(upToCount: count)
     }
 
-    /// A directory entry (the GCI header) for the town file.
+    /// A directory entry (the GCI header) for the home town's file.
     static func isTownEntry(_ entry: Data) -> Bool {
+        isEntry(entry, named: townFileName)
+    }
+
+    /// A directory entry (the GCI header) for this game's file of that name.
+    static func isEntry(_ entry: Data, named fileName: String) -> Bool {
         guard entry.count >= gciHeaderSize else { return false }
         let code = String(decoding: entry[entry.startIndex ..< entry.startIndex + 4], as: UTF8.self)
         let nameBytes = entry[entry.startIndex + 8 ..< entry.startIndex + 0x28]
         let name = String(decoding: nameBytes.prefix { $0 != 0 }, as: UTF8.self)
-        return code == gameCode && name == townFileName
+        return code == gameCode && name == fileName
+    }
+
+    /// Another of the game's files on the card the home town was found on:
+    /// its blocks, or nil when the card has no file of that name. In a GCI
+    /// folder every .gci is asked by its header, not by its file name on
+    /// disk (the game creates a town under a dummy name and renames it).
+    static func fileData(named fileName: String, besideTownAt location: CardLocation, fileManager: FileManager = .default) -> Data? {
+        switch location {
+        case .gci(let townURL):
+            let folder = townURL.deletingLastPathComponent()
+            guard let names = try? fileManager.contentsOfDirectory(atPath: folder.path) else { return nil }
+            for name in names.filter({ $0.hasSuffix(".gci") }).sorted() {
+                let url = folder.appendingPathComponent(name)
+                guard let header = readPrefix(url, count: gciHeaderSize), isEntry(header, named: fileName),
+                      let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { continue }
+                return Data(data.dropFirst(gciHeaderSize))
+            }
+            return nil
+        case .raw(let url):
+            guard let card = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+            return try? fileData(rawCard: card, named: fileName)
+        }
     }
 
     // MARK: Reading
 
+    /// The town the title screen would open: the one last saved in when
+    /// the card keeps a list of towns, else the home town. A town down the
+    /// line that cannot be read (file gone, both copies bad) falls back to
+    /// the home town rather than to nothing.
     static func readTownSave(gcUser: URL, region: String = "USA") throws -> ACTownSave {
         guard let location = locateTownFile(gcUser: gcUser, region: region) else { throw ReadError.noCard }
+        let number = townIndex(besideTownAt: location)?.openingTown ?? 0
+        if number > 0, var save = try? readTownSave(number: number, besideTownAt: location) {
+            // The player's record sits in one town at a time; a town whose
+            // slot is empty leaves the birthday to the home town.
+            if save.birthday == nil, let home = try? readTownSave(at: location) {
+                save.birthday = home.birthday
+            }
+            return save
+        }
         return try readTownSave(at: location)
+    }
+
+    /// The card's list of towns, or nil when it has none or the list does
+    /// not check (a retail card, or one town only).
+    static func townIndex(besideTownAt location: CardLocation) -> ACTownIndex? {
+        guard let data = fileData(named: indexFileName, besideTownAt: location) else { return nil }
+        return ACTownIndex(sector: data)
+    }
+
+    /// Town `number` (1 or 2) of the card the home town was found on.
+    static func readTownSave(number: Int, besideTownAt location: CardLocation) throws -> ACTownSave {
+        guard townFileNames.indices.contains(number) else { throw ReadError.noCard }
+        if number == 0 { return try readTownSave(at: location) }
+        guard let data = fileData(named: townFileNames[number], besideTownAt: location) else { throw ReadError.noCard }
+        var save = try parse(townFile: data)
+        save.townNumber = number
+        return save
     }
 
     static func readTownSave(at location: CardLocation) throws -> ACTownSave {
@@ -349,17 +476,27 @@ enum ACSaveReader {
         return Data(body)
     }
 
-    /// The town file's blocks from a raw card image: finds its directory
-    /// entry (either directory block) and follows the block map chain.
+    /// The town file's blocks from a raw card image.
     static func townFileData(rawCard card: Data) throws -> Data {
+        let data = try fileData(rawCard: card, named: townFileName)
+        guard data.count == townFileSize else { throw ReadError.wrongSize(data.count) }
+        return data
+    }
+
+    /// One of the game's files from a raw card image: finds its directory
+    /// entry (the directory block updated last first, then the other) and
+    /// follows the block map chain.
+    static func fileData(rawCard card: Data, named fileName: String) throws -> Data {
         guard card.count >= 5 * blockSize else { throw ReadError.brokenCardImage("shorter than its system blocks") }
         var entry: Data?
-        for directoryBlock in [1, 2] {
+        // Two directory blocks; the update counter sits at 0x1FFA.
+        let directoryBlocks = [1, 2].sorted { be16(card, $0 * blockSize + 0x1FFA) > be16(card, $1 * blockSize + 0x1FFA) }
+        for directoryBlock in directoryBlocks {
             let base = directoryBlock * blockSize
             for slot in 0 ..< 127 {
                 let start = base + slot * 0x40
                 let candidate = card[start ..< start + 0x40]
-                if isTownEntry(candidate) {
+                if isEntry(candidate, named: fileName) {
                     entry = Data(candidate)
                     break
                 }
@@ -369,7 +506,7 @@ enum ACSaveReader {
         guard let entry else { throw ReadError.noCard }
         let firstBlock = Int(be16(entry, 0x36))
         let blockCount = Int(be16(entry, 0x38))
-        guard blockCount * blockSize == townFileSize else { throw ReadError.wrongSize(blockCount * blockSize) }
+        guard blockCount >= 1, blockCount * blockSize <= card.count else { throw ReadError.wrongSize(blockCount * blockSize) }
 
         // Two block-allocation tables; the one with the higher update
         // counter is current. Take whichever gives a whole chain.
@@ -388,7 +525,7 @@ enum ACSaveReader {
                 block = next
             }
             if ok {
-                var out = Data(capacity: townFileSize)
+                var out = Data(capacity: blockCount * blockSize)
                 for b in chain { out.append(card[b * blockSize ..< (b + 1) * blockSize]) }
                 return out
             }
