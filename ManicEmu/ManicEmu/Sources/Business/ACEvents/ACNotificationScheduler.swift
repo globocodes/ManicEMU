@@ -115,7 +115,7 @@ final class ACNotificationScheduler: NSObject {
                 case .success(let save):
                     self.lastTownSave = save
                     self.lastSaveReadFailure = nil
-                    Log.debug("[ACEvents] town save read: \(ACSaveReader.summary(of: save))")
+                    Log.debug("[ACEvents] town save read (\(ACSaveReader.townFileNames[save.townNumber])): \(ACSaveReader.summary(of: save))")
                 case .failure(let error):
                     self.lastSaveReadFailure = "\(error)"
                     Log.debug("[ACEvents] town save not read: \(error)")
