@@ -195,6 +195,9 @@ struct ACEventOccurrence: Equatable {
     let isSeasonStart: Bool
     /// The last day of a season or span, when `isSeasonStart` is true.
     let seasonEnd: Date?
+    /// Where in the region a visitor is (a town's name), when the save
+    /// says; nil for everything else.
+    var place: String? = nil
 
     /// On from 0:00 through 23:59.
     var isAllDay: Bool { startHour == 0 && endHour == 23 }
@@ -457,7 +460,8 @@ enum ACEventCalendar {
             for visit in visits where visit.day == day {
                 result.append(ACEventOccurrence(kind: visit.kind, day: day,
                                                 startHour: visit.startHour, endHour: visit.endHour,
-                                                isSeasonStart: false, seasonEnd: nil))
+                                                isSeasonStart: false, seasonEnd: nil,
+                                                place: visit.town))
             }
             guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
             day = next

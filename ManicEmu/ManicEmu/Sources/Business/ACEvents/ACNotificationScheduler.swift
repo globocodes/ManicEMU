@@ -115,7 +115,7 @@ final class ACNotificationScheduler: NSObject {
                 case .success(let save):
                     self.lastTownSave = save
                     self.lastSaveReadFailure = nil
-                    Log.debug("[ACEvents] town save read (\(ACSaveReader.townFileNames[save.townNumber])): \(ACSaveReader.summary(of: save))")
+                    Log.debug("[ACEvents] town save read (\(save.fileName)): \(ACSaveReader.summary(of: save))")
                 case .failure(let error):
                     self.lastSaveReadFailure = "\(error)"
                     Log.debug("[ACEvents] town save not read: \(error)")
@@ -317,7 +317,7 @@ final class ACNotificationScheduler: NSObject {
                 planned.append(PlannedNotification(identifier: key + ".before",
                                                    fireDate: beforeDate,
                                                    title: "\(name) starts in \(ACEventSettings.beforeText(beforeMinutes).replacingOccurrences(of: " before", with: ""))",
-                                                   body: occurrence.hoursText.map { "Today \($0)" } ?? "Today"))
+                                                   body: (occurrence.hoursText.map { "Today \($0)" } ?? "Today") + placeText(for: occurrence)))
             }
         }
         planned.sort { $0.fireDate < $1.fireDate }
@@ -338,9 +338,15 @@ final class ACNotificationScheduler: NSObject {
             return "Starts today, through \(through)"
         }
         if let hours = occurrence.hoursText {
-            return "Today \(hours)"
+            return "Today \(hours)" + placeText(for: occurrence)
         }
-        return "Today, all day"
+        return "Today, all day" + placeText(for: occurrence)
+    }
+
+    /// ", in Maplebay" for a visitor whose town the region save gives,
+    /// else nothing.
+    static func placeText(for occurrence: ACEventOccurrence) -> String {
+        occurrence.place.map { ", in \($0)" } ?? ""
     }
 
     // MARK: - Test notification

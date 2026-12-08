@@ -39,6 +39,24 @@
 //    exists and somebody owns a house there, else the home town. A card
 //    without an index is a retail card: one town.
 //
+//  The Big World line (better-games bw_field, m_bigworld.h, tag bwtrain1):
+//    one region of five towns in ONE file of its own, "DobutsunomoriP_BIGW",
+//    157 blocks (0x13A000): the same first part of 0x26000, then two copies
+//    of a Save of 0x8A000 at 0x26000 and 0xB0000, each good by the same
+//    flat sum and code. Save_t keeps retail's members in retail's order with
+//    more houses, acres and villagers between them, so save_check,
+//    private_data (+0x20) and land_info (+0x9120) stay put and the rest
+//    moves: event_save_common +0x7163C, event_year +0x73CE0, town_day
+//    +0x76ACA; the region block (mBW_region_c, 0xA000, magic "BWR1") is at
+//    +0x76BE0 with the region's name at +0x10 of it (8 bytes, all zero =
+//    "Region") and bw_events' section at +0x9700 (0x300). Each offset is
+//    counted from a member the game's own compile-time checks hold
+//    (m_side_rooms.c) and was read back from a card of 2026-12-06. The
+//    main town's name is land_info's; the other four are fixed in the game
+//    (m_bigworld_towns.c). The Plus town is another file on the same card
+//    and the game leaves it alone: when a card holds both, the reader takes
+//    the one saved later (the game played last), the region on a tie.
+//
 //  Confirmed on the operator's iPad 2026-10-17: the core writes a GCI folder,
 //  `USA/Card A/01-GAFE-DobutsunomoriP_MURA.gci` (0x40 header + 0x72000),
 //  both copies valid, and the file on disk carried the roll made during the
@@ -124,6 +142,15 @@ struct ACTownSave: Equatable {
     /// down the line (`…MURA2`, `…MURA3`).
     var townNumber: Int = 0
 
+    /// The region this town is the main town of, in the Big World line;
+    /// nil for a town of the Plus line.
+    var region: ACRegionInfo? = nil
+
+    /// The card file this was read from.
+    var fileName: String {
+        region != nil ? ACSaveReader.regionFileName : ACSaveReader.townFileNames[townNumber]
+    }
+
     /// The save-driven dates in the form the calendar takes.
     func calendarInfo(calendar: Calendar) -> ACSaveCalendarInfo {
         ACSaveCalendarInfo(townDay: townDay,
@@ -148,7 +175,8 @@ struct ACTownSave: Equatable {
                 result.append(ACVisit(kind: special.kind,
                                       day: startDay,
                                       startHour: special.startHour,
-                                      endHour: special.endHour + 24 * span))
+                                      endHour: special.endHour + 24 * span,
+                                      town: region?.visitorTownName))
             }
         }
         if let weekly, weekly.isGulliver, let year = Self.weeklyYear(weekly.date, savedAt: savedAt, today: today),
@@ -191,6 +219,65 @@ struct ACVisit: Equatable {
     let day: Date
     let startHour: Int
     let endHour: Int
+    /// The town of the region the visitor is in, when the save says
+    /// (Big World); nil in a one-town save.
+    var town: String? = nil
+}
+
+// MARK: - The region of the Big World line
+
+/// What the region block (`mBW_region_c`, better-games m_bigworld.h) adds
+/// to a town save: the region's name, its five towns and, once the game
+/// keeps it, the town the rolled visitor is in.
+struct ACRegionInfo: Equatable {
+    static let townCount = 5
+    /// Towns 1 to 4 (`l_bw_town_name`, m_bigworld_towns.c); town 0 is the
+    /// main town, named by the player.
+    static let fixedTownNames = ["Saint Ivy", "Maplebay", "Fernhill", "Pinecove"]
+    /// What the game calls a region nobody named (`l_bw_region_default`).
+    static let defaultName = "Region"
+
+    /// The region's name, `defaultName` when none was typed.
+    let name: String
+    /// False when `name` is the default.
+    let isNamed: Bool
+    /// `BW_REGION_VERSION` as the block carries it.
+    let version: Int
+    /// The five towns by number: the main town, then the fixed four.
+    let townNames: [String]
+    /// The town (0...4) the rolled visitor is in; nil while the save does
+    /// not keep it (`ACSaveReader.RegionOffset.visitorTown`).
+    let visitorTown: Int?
+
+    var visitorTownName: String? {
+        guard let visitorTown, townNames.indices.contains(visitorTown) else { return nil }
+        return townNames[visitorTown]
+    }
+
+    /// The block at `block` of one Save. Nil when it is not a region block.
+    /// `visitorTownOffset` is the visitor's town within bw_events' section.
+    init?(save: Data, block: Int, mainTownName: String, visitorTownOffset: Int? = ACSaveReader.RegionOffset.visitorTown) {
+        typealias At = ACSaveReader.RegionOffset
+        guard save.count >= block + At.blockSize else { return nil }
+        let start = save.startIndex + block
+        guard Array(save[start ..< start + 4]) == Array(ACSaveReader.regionMagic.utf8) else { return nil }
+        version = Int(save[start + 4])
+
+        // mBW_region_name_get: a zero byte anywhere or nothing but spaces
+        // is a region nobody named.
+        let nameBytes = save[start + At.regionName ..< start + At.regionName + At.regionNameSize]
+        let typed = nameBytes.contains(0) ? "" : ACSaveReader.decodeName(nameBytes)
+        isNamed = !typed.isEmpty
+        name = typed.isEmpty ? Self.defaultName : typed
+        townNames = [mainTownName] + Self.fixedTownNames
+
+        if let visitorTownOffset, (0 ..< At.eventsSize).contains(visitorTownOffset) {
+            let town = Int(save[start + At.events + visitorTownOffset])
+            visitorTown = (0 ..< Self.townCount).contains(town) ? town : nil
+        } else {
+            visitorTown = nil
+        }
+    }
 }
 
 // MARK: - The card's list of towns
@@ -251,6 +338,7 @@ enum ACSaveReader {
         case noCard
         case notTheTownFile
         case wrongSize(Int)
+        case wrongRegionSize(Int)
         case noValidCopy
         case brokenCardImage(String)
 
@@ -259,6 +347,7 @@ enum ACSaveReader {
             case .noCard: return "No GameCube memory card with an Animal Crossing town was found."
             case .notTheTownFile: return "The file is not an Animal Crossing town."
             case .wrongSize(let size): return "The town file is \(size) bytes, not \(ACSaveReader.townFileSize)."
+            case .wrongRegionSize(let size): return "The region file is \(size) bytes, not \(ACSaveReader.regionFileSize)."
             case .noValidCopy: return "Neither copy of the town passed its checksum."
             case .brokenCardImage(let why): return "The memory card image could not be read: \(why)"
             }
@@ -294,6 +383,14 @@ enum ACSaveReader {
     static let copyOffsets = [0x26000, 0x4C000]
     static let blockSize = 0x2000
 
+    /// The Big World line's one file (`BW_LAND_FILE`): 157 blocks, the
+    /// first part as in a town file, then two copies of its larger Save.
+    static let regionFileName = "DobutsunomoriP_BIGW"
+    static let regionFileSize = 0x13A000
+    static let regionSaveSize = 0x8A000
+    static let regionCopyOffsets = [0x26000, 0xB0000]
+    static let regionMagic = "BWR1"
+
     enum Offset {
         static let saveCheckCode = 0x04
         static let saveCheckTime = 0x0A
@@ -304,6 +401,50 @@ enum ACSaveReader {
         static let eventSaveCommon = 0x20554
         static let eventYear = 0x21398
         static let townDay = 0x2418A
+    }
+
+    /// The Big World Save_t (tag bwtrain1) where it differs from `Offset`:
+    /// save_check, private_data and land_info are where retail has them.
+    enum RegionOffset {
+        static let eventSaveCommon = 0x7163C
+        static let eventYear = 0x73CE0
+        static let townDay = 0x76ACA
+        /// `Save_t.region` (`BW_SAVE_OFS_REGION`), 0xA000 bytes.
+        static let block = 0x76BE0
+        static let blockSize = 0xA000
+        // Within the block:
+        /// `mBW_REGION_NAME_OFS`, in the header section's spare bytes.
+        static let regionName = 0x10
+        static let regionNameSize = 8
+        /// bw_events' section (seam.REGION_SECTIONS).
+        static let events = 0x9700
+        static let eventsSize = 0x300
+        /// Within bw_events' section: the byte holding the town (0...4) of
+        /// the rolled visitor. The game does not keep it yet (BP-BW-I16
+        /// writes the section); nil reads no town. THE one number to fill
+        /// in when it lands.
+        static let visitorTown: Int? = nil
+    }
+
+    /// Where one line's Save keeps what the reader takes.
+    struct SaveLayout: Equatable {
+        let saveSize: Int
+        let eventSaveCommon: Int
+        let eventYear: Int
+        let townDay: Int
+        /// `Save_t.region`; nil in the Plus line, which has none.
+        let regionBlock: Int?
+
+        static let plus = SaveLayout(saveSize: ACSaveReader.saveSize,
+                                     eventSaveCommon: Offset.eventSaveCommon,
+                                     eventYear: Offset.eventYear,
+                                     townDay: Offset.townDay,
+                                     regionBlock: nil)
+        static let bigWorld = SaveLayout(saveSize: regionSaveSize,
+                                         eventSaveCommon: RegionOffset.eventSaveCommon,
+                                         eventYear: RegionOffset.eventYear,
+                                         townDay: RegionOffset.townDay,
+                                         regionBlock: RegionOffset.block)
     }
 
     /// `mEv_EVENT_*` (enum event_table, 0-based).
@@ -379,6 +520,33 @@ enum ACSaveReader {
         return nil
     }
 
+    /// Looks under Dolphin's `User/GC` for the Big World region file, in
+    /// the order of `locateTownFile`. A .gci is asked by its header (the
+    /// game writes the file under a dummy name and renames it, and the
+    /// name on disk stays the dummy's); a raw image counts only when its
+    /// directory lists the file.
+    static func locateRegionFile(gcUser: URL, region: String = "USA", fileManager: FileManager = .default) -> CardLocation? {
+        for slot in ["Card A", "Card B"] {
+            let folder = gcUser.appendingPathComponent(region).appendingPathComponent(slot)
+            if let names = try? fileManager.contentsOfDirectory(atPath: folder.path) {
+                for name in names.filter({ $0.hasSuffix(".gci") }).sorted() {
+                    let url = folder.appendingPathComponent(name)
+                    if let header = readPrefix(url, count: gciHeaderSize), isEntry(header, named: regionFileName) {
+                        return .gci(url)
+                    }
+                }
+            }
+        }
+        for slot in ["A", "B"] {
+            let url = gcUser.appendingPathComponent("MemoryCard\(slot).\(region).raw")
+            if let card = try? Data(contentsOf: url, options: .mappedIfSafe),
+               (try? fileData(rawCard: card, named: regionFileName)) != nil {
+                return .raw(url)
+            }
+        }
+        return nil
+    }
+
     private static func readPrefix(_ url: URL, count: Int) -> Data? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
@@ -423,11 +591,45 @@ enum ACSaveReader {
 
     // MARK: Reading
 
-    /// The town the title screen would open: the one last saved in when
-    /// the card keeps a list of towns, else the home town. A town down the
-    /// line that cannot be read (file gone, both copies bad) falls back to
-    /// the home town rather than to nothing.
+    /// What the notifications follow. A card of the Plus line alone reads
+    /// as it always did (`readPlusTownSave`). A Big World region is one
+    /// file beside it, and the game never touches the other line's file,
+    /// so a card can hold both, each playable on its own disc: the reader
+    /// takes the one saved later, the game played last, and the region
+    /// when the two were saved in the same second. A region file that does
+    /// not check leaves the Plus town, and the other way round.
     static func readTownSave(gcUser: URL, region: String = "USA") throws -> ACTownSave {
+        guard let regionLocation = locateRegionFile(gcUser: gcUser, region: region) else {
+            return try readPlusTownSave(gcUser: gcUser, region: region)
+        }
+        let plus = try? readPlusTownSave(gcUser: gcUser, region: region)
+        do {
+            let big = try readRegionSave(at: regionLocation)
+            if let plus, savedSecond(plus.savedAt) > savedSecond(big.savedAt) { return plus }
+            return big
+        } catch {
+            if let plus { return plus }
+            throw error
+        }
+    }
+
+    /// The Big World region file at `location`.
+    static func readRegionSave(at location: CardLocation) throws -> ACTownSave {
+        let data = try Data(contentsOf: location.url, options: .mappedIfSafe)
+        switch location {
+        case .gci:
+            guard data.count >= gciHeaderSize, isEntry(data.prefix(gciHeaderSize), named: regionFileName) else { throw ReadError.notTheTownFile }
+            return try parse(regionFile: Data(data.dropFirst(gciHeaderSize)))
+        case .raw:
+            return try parse(regionFile: try fileData(rawCard: data, named: regionFileName))
+        }
+    }
+
+    /// The town of the Plus line the title screen would open: the one last
+    /// saved in when the card keeps a list of towns, else the home town. A
+    /// town down the line that cannot be read (file gone, both copies bad)
+    /// falls back to the home town rather than to nothing.
+    static func readPlusTownSave(gcUser: URL, region: String = "USA") throws -> ACTownSave {
         guard let location = locateTownFile(gcUser: gcUser, region: region) else { throw ReadError.noCard }
         let number = townIndex(besideTownAt: location)?.openingTown ?? 0
         if number > 0, var save = try? readTownSave(number: number, besideTownAt: location) {
@@ -548,13 +750,38 @@ enum ACSaveReader {
         return best
     }
 
+    /// The region file's good copy, by the rule of `parse(townFile:)`.
+    static func parse(regionFile: Data) throws -> ACTownSave {
+        guard regionFile.count == regionFileSize else { throw ReadError.wrongRegionSize(regionFile.count) }
+        var copies: [ACTownSave] = []
+        for (index, offset) in regionCopyOffsets.enumerated() {
+            let copy = regionFile[regionFile.startIndex + offset ..< regionFile.startIndex + offset + regionSaveSize]
+            if let save = parse(save: Data(copy), copyIndex: index, layout: .bigWorld) {
+                copies.append(save)
+            }
+        }
+        guard let best = copies.max(by: { savedOrder($0.savedAt) < savedOrder($1.savedAt) }) else { throw ReadError.noValidCopy }
+        return best
+    }
+
+    /// `savedOrder` to the second, for two saves of different files.
+    private static func savedSecond(_ c: DateComponents) -> Int {
+        savedOrder(c) * 60 + (c.second ?? 0)
+    }
+
     private static func savedOrder(_ c: DateComponents) -> Int {
         ((((c.year ?? 0) * 13 + (c.month ?? 0)) * 32 + (c.day ?? 0)) * 24 + (c.hour ?? 0)) * 60 + (c.minute ?? 0)
     }
 
     /// One 0x26000 copy. Nil when its checksum or code is wrong.
     static func parse(save: Data, copyIndex: Int = 0) -> ACTownSave? {
-        guard save.count == saveSize, flatSum(save) == 0, be32(save, Offset.saveCheckCode) == 0x47414645 else { return nil }
+        parse(save: save, copyIndex: copyIndex, layout: .plus)
+    }
+
+    /// One copy of a Save of `layout`. Nil when its size, checksum or code
+    /// is wrong, or when the layout has a region block and the copy has none.
+    static func parse(save: Data, copyIndex: Int, layout: SaveLayout) -> ACTownSave? {
+        guard save.count == layout.saveSize, flatSum(save) == 0, be32(save, Offset.saveCheckCode) == 0x47414645 else { return nil }
         let t = Offset.saveCheckTime
         var savedAt = DateComponents()
         savedAt.second = Int(save[save.startIndex + t])
@@ -571,13 +798,13 @@ enum ACSaveReader {
         let birthdayOffset = Offset.privateData + Offset.privateBirthday
         let birthday = ACMonthDay(raw: UInt16(save[save.startIndex + birthdayOffset + 2]) << 8 | UInt16(save[save.startIndex + birthdayOffset + 3]))
 
-        let ev = Offset.eventSaveCommon
+        let ev = layout.eventSaveCommon
         let specialType = Int(save[save.startIndex + ev])
         let weeklyType = Int(save[save.startIndex + ev + 2])
         var dates: [UInt16] = []
         for i in 0 ..< 8 { dates.append(be16(save, ev + 4 + i * 2)) }
-        let eventYear = Int(Int16(bitPattern: be16(save, Offset.eventYear)))
-        let townDayRaw = Int(save[save.startIndex + Offset.townDay])
+        let eventYear = Int(Int16(bitPattern: be16(save, layout.eventYear)))
+        let townDayRaw = Int(save[save.startIndex + layout.townDay])
         let townDay = (1...31).contains(townDayRaw) ? townDayRaw : nil
 
         var special: ACTownSave.SpecialVisit? = nil
@@ -599,6 +826,12 @@ enum ACSaveReader {
             weekly = ACTownSave.WeeklyVisit(eventType: weeklyType, date: date)
         }
 
+        var region: ACRegionInfo? = nil
+        if let block = layout.regionBlock {
+            guard let info = ACRegionInfo(save: save, block: block, mainTownName: townName) else { return nil }
+            region = info
+        }
+
         return ACTownSave(townName: townName,
                           townID: townID,
                           savedAt: savedAt,
@@ -608,7 +841,8 @@ enum ACSaveReader {
                           birthday: birthday,
                           special: special,
                           weekly: weekly,
-                          copyIndex: copyIndex)
+                          copyIndex: copyIndex,
+                          region: region)
     }
 
     /// The game's font uses ASCII codes for letters, digits and the space;
@@ -649,8 +883,14 @@ enum ACSaveReader {
     // MARK: Wording
 
     /// "Town Senada, saved Oct 17 at 21:29: Crazy Redd on Tue, Oct 20, 18:00 until 18:00 the next day."
+    /// A region reads "Town Testton of the region Lakeland, saved …" (or
+    /// "of a region of five towns" when nobody named it), and a visitor
+    /// whose town the save gives "Crazy Redd in Maplebay on …".
     static func summary(of save: ACTownSave, calendar: Calendar = .current) -> String {
         var text = "Town \(save.townName.isEmpty ? "(unnamed)" : save.townName)"
+        if let region = save.region {
+            text += region.isNamed ? " of the region \(region.name)" : " of a region of five towns"
+        }
         var saved = save.savedAt
         saved.calendar = calendar
         if let date = saved.date {
@@ -672,7 +912,8 @@ enum ACSaveReader {
         let parts = visits.map { visit -> String in
             let occurrence = ACEventOccurrence(kind: visit.kind, day: visit.day, startHour: visit.startHour, endHour: visit.endHour, isSeasonStart: false, seasonEnd: nil)
             let hours = occurrence.hoursText.map { ", \($0)" } ?? ""
-            return "\(visit.kind.displayName) on \(formatter.string(from: visit.day))\(hours)"
+            let town = visit.town.map { " in \($0)" } ?? ""
+            return "\(visit.kind.displayName)\(town) on \(formatter.string(from: visit.day))\(hours)"
         }
         return text + ": " + parts.joined(separator: "; ") + "."
     }
