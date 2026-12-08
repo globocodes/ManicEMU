@@ -25,6 +25,10 @@ class PlayViewController: GameViewController {
     private let manicGame: Game
     //默认加载的即时存档
     private var loadSaveState: GameSaveState? = nil
+#if SIDE_LOAD
+    //Manic MP: the game started with JIT live, so closing it should ask StikDebug again if the debugger left
+    private var jitLiveAtStart = false
+#endif
     //MARK: 通知定义
     private var notificationTokens = [Any]()
     
@@ -886,13 +890,13 @@ class PlayViewController: GameViewController {
         //Libretro已经停止，不要在这里进行注销事项，应该在stop()函数中完成
         
 #if SIDE_LOAD
-        if #available(iOS 26.0, tvOS 26.0, *),
-           ((manicGame.gameType == .dos && ProcessInfo.processInfo.hasTXM) ||
-            manicGame.gameType == .symbian),
-           (LibretroCore.jitAvailable() && manicGame.jit) {
-            if UIApplication.shared.canOpenURL(R.URLs.EnableJITUrl) {
-                UIApplication.shared.open(R.URLs.EnableJITUrl)
+        //Manic MP: closing a JIT game on TXM detaches StikDebug; ask for JIT again so the next game keeps it
+        if jitLiveAtStart {
+            var coreDropsJIT = false
+            if #available(iOS 26.0, tvOS 26.0, *) {
+                coreDropsJIT = (manicGame.gameType == .dos && ProcessInfo.processInfo.hasTXM) || manicGame.gameType == .symbian
             }
+            JITAutoEnabler.sessionDidEnd(force: coreDropsJIT)
         }
 #endif
         
@@ -2837,6 +2841,9 @@ extension PlayViewController {
                 make.edges.equalTo(controllerView)
             }
             let jitEnable = LibretroCore.jitAvailable() ? manicGame.jit : false
+#if SIDE_LOAD
+            jitLiveAtStart = jitEnable
+#endif
             if jitEnable {
                 setupUniversalScript(gameType: ._3ds)
             }
@@ -4250,6 +4257,7 @@ extension PlayViewController {
     /// state now and the session runs the interpreter; this says why, since the game's
     /// own setting still asks for JIT.
     private func noteJITLostIfNeeded() {
+        jitLiveAtStart = manicGame.jit && LibretroCore.jitAvailable()
         guard manicGame.jit, !LibretroCore.jitAvailable(), LibretroCore.jitDebuggerDetached() else { return }
         UIView.makeToast(message: R.string.localizable.jitDebuggerDetached(), duration: 6)
     }
