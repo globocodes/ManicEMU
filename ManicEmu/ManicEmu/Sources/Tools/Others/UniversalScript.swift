@@ -136,6 +136,43 @@ enum JITAutoEnabler {
         proceed()
     }
     
+    /// Manic MP: a game that ran with JIT just closed. On TXM (iOS 26, A15/M2 or newer)
+    /// StikDebug detaches when the core shuts down, so the next game came up without JIT
+    /// until the user went back to Settings → JIT. Ask StikDebug again as soon as the
+    /// debugger is gone. force: the core is known to drop JIT on exit (upstream's DOS and
+    /// Symbian rule), ask right away. PPL devices keep JIT after a detach and never get here.
+    static func sessionDidEnd(force: Bool) {
+        if force {
+            request(reason: "session end (core drops JIT)")
+            return
+        }
+        guard isEnabled else { return }
+        watchForDetach(remaining: 10)
+    }
+    
+    /// The core tears down after the play screen is gone, so the detach can land a moment later.
+    private static func watchForDetach(remaining: Int) {
+        if LibretroCore.jitDebuggerDetached() {
+            request(reason: "session end (debugger detached)")
+        } else if remaining > 0 {
+            DispatchQueue.main.asyncAfter(delay: 0.3) {
+                watchForDetach(remaining: remaining - 1)
+            }
+        }
+    }
+    
+    private static func request(reason: String) {
+        guard state != .requested,
+              UIApplication.shared.canOpenURL(R.URLs.EnableJITUrl) else { return }
+        Log.debug("[JIT Env] Re-enable after \(reason): open \(R.URLs.EnableJITUrl)")
+        state = .requested
+        UIApplication.shared.open(R.URLs.EnableJITUrl) { success in
+            if !success {
+                state = .finished
+            }
+        }
+    }
+    
     private static func proceed() {
         switch state {
         case .idle:
