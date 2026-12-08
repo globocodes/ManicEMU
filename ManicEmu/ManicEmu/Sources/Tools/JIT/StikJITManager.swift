@@ -125,8 +125,7 @@ final class StikJITManager: NSObject {
         }
     }
 
-    func presentPairingFilePicker(in scene: UIWindowScene?,
-                                  completion: @escaping (Bool, String?) -> Void) {
+    func presentPairingFilePicker(completion: @escaping (Bool, String?) -> Void) {
         let types: [UTType] = [.propertyList, UTType(filenameExtension: "plist")].compactMap { $0 }
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
         picker.delegate = self
@@ -149,7 +148,7 @@ final class StikJITManager: NSObject {
                 completion(false, error.localizedDescription)
             }
         }
-        topViewController(in: scene)?.present(picker, animated: true)
+        topViewController()?.present(picker, animated: true)
     }
 
     func invalidateReadiness() {
