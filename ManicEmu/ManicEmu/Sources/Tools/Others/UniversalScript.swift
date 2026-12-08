@@ -38,14 +38,31 @@ private func hasTXMSilicon() -> Bool {
     return major >= 14
 }
 
+enum JITMemoryPath {
+    case legacy
+    case ppl
+    case txm
+}
+
 public extension ProcessInfo {
+    /// A15+ / M2+ silicon. Independent of OS version.
+    var hasTXMSilicon: Bool { ManicEmu.hasTXMSilicon() }
+
+    /// Allocator path cores use: iOS < 26 is always legacy W^X.
+    internal var jitMemoryPath: JITMemoryPath {
+        if operatingSystemVersion.majorVersion < 26 {
+            return .legacy
+        }
+        return ManicEmu.hasTXMSilicon() ? .txm : .ppl
+    }
+
     var hasTXM: Bool {
         let v = operatingSystemVersion
         if v.majorVersion < 26 {
             Log.debug("[JIT Env] Device: Legacy machine=\(hardwareIdentifier())")
             return false
         }
-        let result = hasTXMSilicon()
+        let result = ManicEmu.hasTXMSilicon()
         Log.debug("[JIT Env] Device: \(result ? "TXM" : "PPL") machine=\(hardwareIdentifier())")
         return result
     }
@@ -54,6 +71,9 @@ public extension ProcessInfo {
 
 @_silgen_name("BreakSendJITScript")
 func BreakSendJITScript(_ script: UnsafePointer<CChar>!, _ length: size_t)
+
+@_silgen_name("JIT26Detach")
+func JIT26Detach()
 
 func handler(sig: Int32, info: UnsafeMutablePointer<siginfo_t>?, context: UnsafeMutableRawPointer?) {
     guard let context = context else { return }
@@ -115,8 +135,10 @@ enum JITAutoEnabler {
     private static var isAppReady = false
     
     static var isEnabled: Bool {
-        get { Settings.defalut.getExtraBool(key: ExtraKey.autoEnableJIT.rawValue) ?? true }
-        set { Settings.defalut.updateExtra(key: ExtraKey.autoEnableJIT.rawValue, value: newValue) }
+        // Manic MP: one "enable at launch" switch (upstream's) for both JIT methods. This
+        // enabler is the StikDebug method; the built-in method is StikJITHostCoordinator.
+        get { Settings.defalut.getExtraBool(key: ExtraKey.autoEnableJITOnLaunch.rawValue) ?? true }
+        set { Settings.defalut.updateExtra(key: ExtraKey.autoEnableJITOnLaunch.rawValue, value: newValue) }
     }
     
     /// Database and root view controller are ready. launchedByURL: the app was started to open a game or a file, leave that launch alone.
@@ -142,6 +164,7 @@ enum JITAutoEnabler {
             //Only one attempt per process launch, whatever the outcome
             state = .finished
             guard isEnabled,
+                  StikJITManager.shared.jitLaunchMode == .externalDebugger,
                   !LibretroCore.jitAvailable(),
                   UIApplication.shared.canOpenURL(R.URLs.EnableJITUrl) else { return }
             Log.debug("[JIT Env] Auto enable: open \(R.URLs.EnableJITUrl)")

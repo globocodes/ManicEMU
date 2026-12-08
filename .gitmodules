@@ -32,3 +32,8 @@
 	url = https://github.com/Daiuno/ProHUD.git
 	branch = main
 	ignore = all
+
+[submodule "Dependencies/StikJIT"]
+	path = Dependencies/StikJIT
+	url = https://github.com/StephenDev0/StikJIT.git
+	ignore = all

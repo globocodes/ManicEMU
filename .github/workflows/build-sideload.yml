@@ -112,6 +112,13 @@ jobs:
           # keep it. An ad-hoc signature (no account, no identity) puts the fork's
           # sideload entitlements into the binary; the Pi replaces the signature.
           codesign --force --deep --sign - "$app"
+          # Manic MP: the built-in JIT helper (JITEnabler.appex) attaches the debugger and
+          # needs its own get-task-allow; sign it before the outer app seals it.
+          for appex in "$app"/PlugIns/*.appex; do
+            [ -d "$appex" ] || continue
+            codesign --force --sign - --entitlements ManicEmu/ManicEmu/Sources/Tools/JIT/JITEnablerExtension/JITEnablerExtension.entitlements "$appex"
+            codesign -d --entitlements - "$appex" 2>/dev/null | grep -c get-task-allow
+          done
           codesign --force --sign - --entitlements ManicEmu/ManicEmu/ManicEmu-Sideload.entitlements "$app"
           codesign -d --entitlements - "$app" 2>/dev/null | grep -c increased-memory-limit
 
