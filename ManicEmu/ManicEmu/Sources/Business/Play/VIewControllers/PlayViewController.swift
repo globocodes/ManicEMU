@@ -76,6 +76,9 @@ class PlayViewController: GameViewController {
     private var shortcutsButtonContainer = ShortcutButtonContainerView()
     //渲染视图
     private var gameMetalView: UIView? = nil
+    // Skin changes can run several times before the delayed Libretro start installs its view.
+    private enum LibretroLaunch { case idle, pending, stopped }
+    private var libretroLaunch = LibretroLaunch.idle
     //3DS核心
     private var citraCore: ThreeDSEmulatorBridge? = nil
     //JGenesis核心
@@ -854,7 +857,9 @@ class PlayViewController: GameViewController {
         removeExternalGameControllerReceivers()
         InputDiagnostics.shared.stop()
         PlayDiagnosticsLogger.shared.stop()
-        PlayViewController.currentPlayViewController = nil
+        if PlayViewController.currentPlayViewController === self {
+            PlayViewController.currentPlayViewController = nil
+        }
         PlayViewController.refreshExternalInputSink()
         
         //发送结束游戏通知
@@ -2897,8 +2902,14 @@ extension PlayViewController {
             }
             updateDualScreenViews()
         } else {
+            guard libretroLaunch == .idle else { return }
+            libretroLaunch = .pending
             DispatchQueue.main.asyncAfter(delay: 0.35) { [weak self] in
-                guard let self = self else { return }
+                guard let self, self.libretroLaunch == .pending,
+                      PlayViewController.currentPlayViewController === self else { return }
+                defer {
+                    if self.libretroLaunch == .pending { self.libretroLaunch = .idle }
+                }
                 
                 //为了适配PSKM GB GBC GBA的存档路径进行特别处理
                 var customSaveDir: String? = nil
@@ -3000,8 +3011,9 @@ extension PlayViewController {
                     }
                     
                     DispatchQueue.main.asyncAfter(delay: 0.5) { [weak self] in
-                        guard let self = self else { return }
-                        self.gameMetalView?.isHidden = false
+                        guard let self, PlayViewController.currentPlayViewController === self,
+                              self.gameMetalView === gameMetalView else { return }
+                        gameMetalView.isHidden = false
                         self.updateFilter()
                         self.updateAirPlay()
                         if self.manicGame.gameType == .ps1 && manicGame.defaultCore == 0 {
@@ -3016,7 +3028,9 @@ extension PlayViewController {
                             LibretroCore.sharedInstance().setWiiController(controllerType)
                             WiiEmulatorBridge.shared.controllerType = controllerType
                         }
-                        DispatchQueue.main.asyncAfter(delay: 2.5) {
+                        DispatchQueue.main.asyncAfter(delay: 2.5) { [weak self, weak gameMetalView] in
+                            guard let self, let gameMetalView, PlayViewController.currentPlayViewController === self,
+                                  self.gameMetalView === gameMetalView else { return }
                             self.updateFastforward(speed: self.manicGame.speed)
                             self.updateRewind()
                         }
@@ -3320,8 +3334,9 @@ extension PlayViewController {
         } else if manicGame.isLibretroType {
             LibretroCore.sharedInstance().updateLibretroConfig("savefile_directory", value: R.Path.LibretroSavePath.libretroPath)
             LibretroCore.sharedInstance().updateLibretroConfig("system_directory", value: R.Path.System.libretroPath)
+            libretroLaunch = .stopped
             LibretroCore.sharedInstance().stop()
-            gameMetalView = nil;
+            gameMetalView = nil
             DispatchQueue.main.asyncAfter(delay: 0.5) {
                 self.dismiss(animated: true)
             }
