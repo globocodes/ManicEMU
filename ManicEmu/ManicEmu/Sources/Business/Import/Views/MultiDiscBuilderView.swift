@@ -344,8 +344,8 @@ extension MultiDiscBuilderView: UICollectionViewDelegate {
                     } else {
                         UIView.makeToast(message: R.string.localizable.multiDiscImportErrorMissing())
                     }
-                }
-            }, in: hostingWindowScene)
+                }, in: hostingWindowScene)
+            }
         }
     }
 }
