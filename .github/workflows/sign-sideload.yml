@@ -1,0 +1,178 @@
+# Sign a finished Manic MP build for the team's registered devices.
+#
+# The build workflow (build-sideload.yml) compiles with signing off and
+# publishes manic.ipa. This workflow takes that package from the run named in
+# .github/sign/build-run and signs it with Xcode's cloud-managed signing and an
+# App Store Connect API key: no Apple ID login, no certificate or profile
+# stored anywhere. It runs on a push to a sign/<name> branch.
+#
+# Repository secrets: ASC_KEY (the .p8 text), ASC_KEY_ID, ASC_ISSUER_ID.
+# Repository variable: MANIC_TEAM_ID. With any of them unset the job stops
+# with a notice and signs nothing.
+name: Sign Manic MP (development)
+
+on:
+  push:
+    branches:
+      - 'sign/**'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  sign:
+    name: Sign manic.ipa for registered devices
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      BUNDLE_ID: com.globocodes.manicemu
+      TEAM_ID: ${{ vars.MANIC_TEAM_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+    steps:
+      - name: Check the signing inputs
+        id: inputs
+        env:
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+        run: |
+          if [ -z "$ASC_KEY" ] || [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ] || [ -z "$TEAM_ID" ]; then
+            echo "::notice title=Signing skipped::ASC_KEY, ASC_KEY_ID, ASC_ISSUER_ID or the MANIC_TEAM_ID variable is not set."
+            echo "ready=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/keys"
+          KEY_PATH="$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8"
+          printf '%s\n' "$ASC_KEY" > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+          if ! grep -q "BEGIN PRIVATE KEY" "$KEY_PATH" || [ "$(wc -l < "$KEY_PATH")" -lt 4 ]; then
+            echo "::error::ASC_KEY does not look like a .p8 file (it needs its line breaks)."
+            exit 1
+          fi
+          echo "KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+          echo "ready=yes" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the branch
+        if: steps.inputs.outputs.ready == 'yes'
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 27
+        if: steps.inputs.outputs.ready == 'yes'
+        run: |
+          for v in 27.2 27.1; do
+            if [ -d "/Applications/Xcode_$v.app" ]; then sudo xcode-select -s "/Applications/Xcode_$v.app"; break; fi
+          done
+          xcodebuild -version
+
+      - name: List the team's registered devices (model and status only)
+        if: steps.inputs.outputs.ready == 'yes'
+        run: |
+          python3 -m pip install --quiet --break-system-packages pyjwt cryptography 2>/dev/null || python3 -m pip install --quiet pyjwt cryptography
+          python3 - <<'PY'
+          import os, time, json, urllib.request, jwt
+          key = open(os.environ["KEY_PATH"]).read()
+          token = jwt.encode({"iss": os.environ["ASC_ISSUER_ID"], "iat": int(time.time()), "exp": int(time.time()) + 600, "aud": "appstoreconnect-v1"},
+                             key, algorithm="ES256", headers={"kid": os.environ["ASC_KEY_ID"]})
+          req = urllib.request.Request("https://api.appstoreconnect.apple.com/v1/devices?limit=200", headers={"Authorization": "Bearer " + token})
+          data = json.load(urllib.request.urlopen(req))["data"]
+          print(f"{len(data)} device(s) on the team")
+          for d in data:
+              a = d["attributes"]
+              print(f'  {a.get("deviceClass")}  {a.get("model")}  {a.get("status")}  added {str(a.get("addedDate"))[:10]}')
+          PY
+
+      - name: Fetch the unsigned build
+        if: steps.inputs.outputs.ready == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run="$(tr -d '[:space:]' < .github/sign/build-run)"
+          echo "build run: $run"
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name manic-ipa --dir "$RUNNER_TEMP/in"
+          ls -l "$RUNNER_TEMP/in"
+          cat "$RUNNER_TEMP/in/build-info.txt"
+          want="$(grep '^sha256:' "$RUNNER_TEMP/in/build-info.txt" | cut -d' ' -f2)"
+          got="$(shasum -a 256 "$RUNNER_TEMP/in/manic.ipa" | cut -d' ' -f1)"
+          [ "$want" = "$got" ] || { echo "::error::manic.ipa does not match its recorded sha256"; exit 1; }
+
+      - name: Wrap the app in an archive
+        if: steps.inputs.outputs.ready == 'yes'
+        run: |
+          work="$RUNNER_TEMP/work"; mkdir -p "$work"
+          (cd "$work" && unzip -q "$RUNNER_TEMP/in/manic.ipa")
+          app="$(ls -d "$work"/Payload/*.app | head -1)"
+          name="$(basename "$app")"
+          id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")"
+          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")"
+          [ "$id" = "$BUNDLE_ID" ] || { echo "::error::package is $id, expected $BUNDLE_ID"; exit 1; }
+          arch="$RUNNER_TEMP/Manic.xcarchive"
+          mkdir -p "$arch/Products/Applications"
+          cp -R "$app" "$arch/Products/Applications/"
+          plist="$arch/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :ArchiveVersion integer 2" \
+            -c "Add :Name string ManicEmuSideload" -c "Add :SchemeName string ManicEmuSideload" \
+            -c "Add :CreationDate date $(date -u '+%a %b %d %H:%M:%S UTC %Y')" \
+            -c "Add :ApplicationProperties dict" \
+            -c "Add :ApplicationProperties:ApplicationPath string Applications/$name" \
+            -c "Add :ApplicationProperties:CFBundleIdentifier string $id" \
+            -c "Add :ApplicationProperties:CFBundleShortVersionString string $version" \
+            -c "Add :ApplicationProperties:CFBundleVersion string $build" \
+            -c "Add :ApplicationProperties:SigningIdentity string -" \
+            -c "Add :ApplicationProperties:Team string $TEAM_ID" \
+            -c "Add :ApplicationProperties:Architectures array" \
+            -c "Add :ApplicationProperties:Architectures:0 string arm64" "$plist"
+          echo "ARCHIVE=$arch" >> "$GITHUB_ENV"
+          echo "entitlements carried by the unsigned build:"
+          codesign -d --entitlements - "$arch/Products/Applications/$name" 2>/dev/null | head -40
+          ls "$arch/Products/Applications/$name/PlugIns" 2>/dev/null || true
+
+      - name: Sign with cloud-managed development signing
+        if: steps.inputs.outputs.ready == 'yes'
+        run: |
+          opts="$RUNNER_TEMP/ExportOptions.plist"
+          /usr/libexec/PlistBuddy -c "Add :method string debugging" -c "Add :teamID string $TEAM_ID" \
+            -c "Add :signingStyle string automatic" -c "Add :stripSwiftSymbols bool false" \
+            -c "Add :thinning string <none>" -c "Add :compileBitcode bool false" "$opts"
+          out="$RUNNER_TEMP/out"; mkdir -p "$out"
+          set +e
+          xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath "$out" -exportOptionsPlist "$opts" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            > "$out/export.log" 2>&1
+          status=$?
+          set -e
+          tail -40 "$out/export.log"
+          if [ "$status" -ne 0 ]; then
+            find "$RUNNER_TEMP" /var/folders -name 'IDEDistribution*.log' -newer "$opts" 2>/dev/null | head -4 | while read -r f; do echo "== $f"; tail -60 "$f"; done
+            exit "$status"
+          fi
+          ipa="$(ls "$out"/*.ipa | head -1)"
+          mv "$ipa" "$out/manic-signed.ipa"
+          mkdir -p "$RUNNER_TEMP/check" && (cd "$RUNNER_TEMP/check" && unzip -q "$out/manic-signed.ipa")
+          app="$(ls -d "$RUNNER_TEMP"/check/Payload/*.app | head -1)"
+          codesign -dv "$app" 2>&1 | grep -E "Authority|TeamIdentifier|Identifier" | head -6
+          codesign -d --entitlements - "$app" 2>/dev/null | grep -E -A1 "get-task-allow|increased-memory-limit|application-identifier" | head -12
+          security cms -D -i "$app/embedded.mobileprovision" > "$RUNNER_TEMP/profile.plist"
+          echo "profile: $(/usr/libexec/PlistBuddy -c 'Print :Name' "$RUNNER_TEMP/profile.plist"), expires $(/usr/libexec/PlistBuddy -c 'Print :ExpirationDate' "$RUNNER_TEMP/profile.plist")"
+          echo "devices in profile: $(/usr/libexec/PlistBuddy -c 'Print :ProvisionedDevices' "$RUNNER_TEMP/profile.plist" | grep -c -E '^ +[0-9A-Fa-f-]{20,}')"
+          {
+            cat "$RUNNER_TEMP/in/build-info.txt" | grep -v '^sha256:'
+            echo "signed: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "sha256: $(shasum -a 256 "$out/manic-signed.ipa" | cut -d' ' -f1)"
+          } > "$out/sign-info.txt"
+          cat "$out/sign-info.txt"
+
+      - name: Remove the key file
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/keys"
+
+      - name: Upload manic-signed.ipa
+        if: steps.inputs.outputs.ready == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: manic-signed-ipa
+          path: |
+            ${{ runner.temp }}/out/manic-signed.ipa
+            ${{ runner.temp }}/out/sign-info.txt
+          retention-days: 14
