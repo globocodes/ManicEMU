@@ -37,7 +37,7 @@ concurrency:
 jobs:
   build:
     name: ManicEmuSideload, unsigned
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 150
     env:
       BUNDLE_ID: com.globocodes.manicemu
@@ -54,11 +54,15 @@ jobs:
           submodules: recursive
           lfs: true
 
-      - name: Select the newest Xcode 26
+      - name: Select Xcode 27 (iOS 27.1 SDK or newer)
         run: |
-          xcode="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
+          # The iPhone Duo code uses UIHingeInteraction, which first ships in the iOS 27.1 SDK.
+          xcode=""
+          for v in 27.2 27.1; do
+            if [ -d "/Applications/Xcode_$v.app" ]; then xcode="/Applications/Xcode_$v.app"; break; fi
+          done
           if [ -z "$xcode" ]; then
-            echo "::error::No Xcode 26 on this runner image (the project is kept on Xcode 26)."
+            echo "::error::No Xcode 27.1 or 27.2 on this runner image (the Duo build needs the iOS 27.1 SDK)."
             ls -d /Applications/Xcode*.app
             exit 1
           fi
