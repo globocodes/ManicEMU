@@ -92,6 +92,8 @@ extension UIDevice {
     
     static var isSmallScreenPhone: Bool {
         return Device.size().rawValue < Size.screen5_8Inch.rawValue
+    }
+    
     static var isStandardPhone: Bool {
         switch Device.version(detectSimulator: true) {
         case .iPhone2G,

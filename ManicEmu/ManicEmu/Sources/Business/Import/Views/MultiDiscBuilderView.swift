@@ -289,7 +289,7 @@ extension MultiDiscBuilderView: UICollectionViewDelegate {
                 case .cdi:
                     supportedType = [cdi]
                 }
-                FilesImporter.shared.presentImportController(supportedTypes: supportedType) { [weak self] urls in
+                FilesImporter.shared.presentImportController(supportedTypes: supportedType, manualHandle: { [weak self] urls in
                     guard let self else { return }
                     let isCue = urls.contains(where: { $0.url?.pathExtension.lowercased() == "cue" })
                     let isChd = urls.contains(where: { $0.url?.pathExtension.lowercased() == "chd" })
