@@ -411,7 +411,7 @@ extension GameOption {
             performStringAction(with: games, in: scene, accessoryChange: accessoryChange)
             
         case .pspJitType:
-            performStringAction(with: games, accessoryChange: accessoryChange)
+            performStringAction(with: games, in: scene, accessoryChange: accessoryChange)
             
         case .pspRenderer:
             performStringAction(with: games, in: scene, accessoryChange: accessoryChange)

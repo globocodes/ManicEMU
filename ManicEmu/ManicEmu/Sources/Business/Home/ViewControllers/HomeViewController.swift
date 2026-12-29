@@ -217,9 +217,6 @@ class HomeViewController: BaseViewController {
         if !UIDevice.isIOS15 {
             NotificationCenter.default.post(name: R.NotificationName.ViewWillTransition, object: nil)
         }
-        if currentChildViewController is GamesViewController {
-            updateGamesFocusCommands(focusContext: currentChildViewController.focusContext)
-        }
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self else { return }
             self.homeTabBarBlurView.isHidden = self.view.preferredLayoutStyle == .landscape || UIDevice.isPhoneDuoCompactWidth

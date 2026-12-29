@@ -360,7 +360,7 @@ extension ICloudSettingView: UICollectionViewDataSource {
             }
         }
         cell.enableSwitchButton.onDisableTap {
-            topViewController(in: hostingWindowScene)?.present(PurchaseViewController(featuresType: .iCloud), animated: true)
+            topViewController(in: self.hostingWindowScene)?.present(PurchaseViewController(featuresType: .iCloud), animated: true)
         }
          
         
