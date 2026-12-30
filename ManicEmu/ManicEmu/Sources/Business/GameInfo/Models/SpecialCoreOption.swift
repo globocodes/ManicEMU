@@ -624,7 +624,7 @@ enum SpecialCoreOption: String {
     /// not have agreed. With the game option "Netplay Sync Mode" on, these values
     /// replace whatever best setup and the stored per-game options resolved to:
     /// single core, one clock per CPU engine, normal disc speed, no VI skip. The
-    /// CPU engine itself stays the session's (JIT when available and asked for), so
+    /// CPU engine is JIT when available and asked for, else the Manic interpreter, so
     /// JIT has to be on for every device or off for every device; the run-mode line
     /// shows which.
     ///
@@ -639,11 +639,16 @@ enum SpecialCoreOption: String {
             }
             return
         }
-        let isJIT = configs[Self.dolphin_cpu_core.rawValue] == "4"
-        if !isJIT {
-            configs[Self.dolphin_cpu_core.rawValue] = "6"
-        }
-        configs[Self.dolphin_cpu_clock_rate.rawValue] = isJIT ? "1.00" : "0.70"
+        /// The engine is decided here, the way the play screen decides it, rather
+        /// than read back from `configs`: a caller that resolves without the play
+        /// screen's options (the Diagnostics Log header) has no engine in the set
+        /// and would otherwise be told "interpreter" during a JIT session.
+        let isJIT = LibretroCore.jitAvailable() && game.jit
+        configs[Self.dolphin_cpu_core.rawValue] = isJIT ? "4" : "6"
+        /// Titles that cannot absorb the underclock keep the full clock without JIT
+        /// too. The list is keyed by disc id, so every device agrees on it.
+        let fullClock = isJIT || (game.gameIDForDolphin.map { dolphinFullClockGameIDs.contains($0) } ?? false)
+        configs[Self.dolphin_cpu_clock_rate.rawValue] = fullClock ? "1.00" : "0.70"
         configs[dolphinDualCoreKey] = "disabled"
         configs[Self.dolphin_fast_disc_speed.rawValue] = "disabled"
         configs[Self.dolphin_vi_skip.rawValue] = "disabled"

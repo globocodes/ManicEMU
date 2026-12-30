@@ -88,7 +88,7 @@ enum GameOption: Int, CaseIterable {
     //When adding a new option, make sure to add it at the end; otherwise, it might affect the existing Prefference configurations
 
     /// Manic MP: shown under the "Netplay Sync Mode" switch.
-    static let netplaySyncDesc = "Turn this on for the same game on every device before a netplay session. Each device then starts the game with the same emulated console: single core, a fixed CPU clock (100% with JIT, 70% without), normal disc speed and no skipped frames, whatever the game's own core options say. The launch message and Documents/Netplay Logs show the mode, so two devices can be compared before joining. JIT must be on for all devices or off for all. Takes effect the next time the game starts."
+    static let netplaySyncDesc = "Turn this on for the same game on every device before a netplay session. Each device then starts the game with the same emulated console: single core, a fixed CPU clock (100% with JIT, 70% without, 100% for titles that need the full clock), normal disc speed and no skipped frames, whatever the game's own core options say. The launch message and Documents/Netplay Logs show the mode, so two devices can be compared before joining. JIT must be on for all devices or off for all. Takes effect the next time the game starts."
     
     var icon: ASIcon {
         switch self {
