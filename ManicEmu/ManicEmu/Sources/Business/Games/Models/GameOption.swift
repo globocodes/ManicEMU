@@ -82,9 +82,13 @@ enum GameOption: Int, CaseIterable {
          coverScraping,
          dolphinCpuCore,
          inputDiagnostics,
-         acEventNotifications
+         acEventNotifications,
+         netplaySync
         
     //When adding a new option, make sure to add it at the end; otherwise, it might affect the existing Prefference configurations
+
+    /// Manic MP: shown under the "Netplay Sync Mode" switch.
+    static let netplaySyncDesc = "Turn this on for the same game on every device before a netplay session. Each device then starts the game with the same emulated console: single core, a fixed CPU clock (100% with JIT, 70% without), normal disc speed and no skipped frames, whatever the game's own core options say. The launch message and Documents/Netplay Logs show the mode, so two devices can be compared before joining. JIT must be on for all devices or off for all. Takes effect the next time the game starts."
     
     var icon: ASIcon {
         switch self {
@@ -224,6 +228,8 @@ enum GameOption: Int, CaseIterable {
                 .symbolImage(R.image.joycon_iconSymbols())
         case .acEventNotifications:
                 .symbol(.bell)
+        case .netplaySync:
+                .symbolImage(R.image.online_iconSymbols())
         case .rewind:
                 .symbolImage(R.image.rewind_iconSymbols())
         case .netplay:
@@ -381,6 +387,8 @@ enum GameOption: Int, CaseIterable {
             R.string.localizable.inputDiagnostics()
         case .acEventNotifications:
             "Event notifications"
+        case .netplaySync:
+            "Netplay Sync Mode"
         }
     }
     
@@ -426,6 +434,8 @@ enum GameOption: Int, CaseIterable {
             return R.string.localizable.rewindDesc()
         case .inputDiagnostics:
             return R.string.localizable.inputDiagnosticsDesc()
+        case .netplaySync:
+            return GameOption.netplaySyncDesc
         case .airPlayLayout:
             return R.string.localizable.airPlayLayoutTips()
         case .language:
@@ -509,6 +519,7 @@ enum GameOption: Int, CaseIterable {
             .wiiControllerMode,
             .dolphinCpuCore,
             .inputDiagnostics,
+            .netplaySync,
             .acEventNotifications,
             .coreSettings,
         ],
@@ -923,6 +934,14 @@ enum GameOption: Int, CaseIterable {
                 return .chevron(enabled ? R.string.localizable.on() : R.string.localizable.off())
             }
             
+        case .netplaySync:
+            let enabled = firstGame.getExtraBool(key: ExtraKey.netplaySync.rawValue) ?? false
+            if games.count == 1 {
+                return .switch(enabled ? .on : .off)
+            } else if games.allSatisfy({ ($0.getExtraBool(key: ExtraKey.netplaySync.rawValue) ?? false) == enabled }) {
+                return .chevron(enabled ? R.string.localizable.on() : R.string.localizable.off())
+            }
+            
         case .acEventNotifications:
             return .chevron(ACEventSettings.shared.isEnabled ? R.string.localizable.on() : R.string.localizable.off())
 
@@ -1045,7 +1064,8 @@ enum GameOption: Int, CaseIterable {
                 .symbianDevice,
                 .coverScraping,
                 .dolphinCpuCore,
-                .inputDiagnostics
+                .inputDiagnostics,
+                .netplaySync
             ]
         }
     }
@@ -1287,6 +1307,11 @@ enum GameOption: Int, CaseIterable {
         /// Manic MP: controller input timing in the Dolphin session log
         if !game.isDolphinCore {
             allOptions.remove(.inputDiagnostics)
+        }
+
+        /// Manic MP: lockstep netplay exists for Dolphin only
+        if !game.isDolphinCore {
+            allOptions.remove(.netplaySync)
         }
 
         /// Manic MP: Animal Crossing event notifications, only for GAFE01 (BP-AC-R28)

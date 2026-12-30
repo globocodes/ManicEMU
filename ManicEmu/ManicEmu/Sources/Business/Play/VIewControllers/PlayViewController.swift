@@ -4337,9 +4337,10 @@ extension PlayViewController {
                                            configs: [SpecialCoreOption: String],
                                            reload: Bool = false,
                                            safeMode: Bool = false) {
-        if let coreConfigs = SpecialCoreOption.resolvedCoreConfigs(game: manicGame,
+        if var coreConfigs = SpecialCoreOption.resolvedCoreConfigs(game: manicGame,
                                                                    optimizationCoreConfigs: configs,
                                                                    safeMode: safeMode) {
+            coreConfigs.removeValue(forKey: SpecialCoreOption.dolphinNetplaySyncMarker)
             LibretroCore.sharedInstance().updateConfig(core.name,
                                                        configs: coreConfigs,
                                                        reload: false)

@@ -1087,6 +1087,9 @@ extension GameOption {
         case .inputDiagnostics:
             performSwitchAction(with: games)
             
+        case .netplaySync:
+            performSwitchAction(with: games)
+            
         case .acEventNotifications:
             pauseEmulationIfNeed()
             ACEventSettingsView.show(game: firstGame, hideCompletion: {
@@ -1113,6 +1116,8 @@ extension GameOption {
             firstGameTimeConsumingValue = (firstGame.getExtraBool(key: ExtraKey.rewind.rawValue) ?? false)
         } else if self == .inputDiagnostics {
             firstGameTimeConsumingValue = (firstGame.getExtraBool(key: ExtraKey.inputDiagnostics.rawValue) ?? false)
+        } else if self == .netplaySync {
+            firstGameTimeConsumingValue = (firstGame.getExtraBool(key: ExtraKey.netplaySync.rawValue) ?? false)
         }
         
         if games.count == 1 {
@@ -1156,6 +1161,8 @@ extension GameOption {
                 PlayViewController.updateRewind()
             } else if self == .inputDiagnostics {
                 firstGame.updateExtra(key: ExtraKey.inputDiagnostics.rawValue, value: !(firstGameTimeConsumingValue ?? false))
+            } else if self == .netplaySync {
+                firstGame.updateExtra(key: ExtraKey.netplaySync.rawValue, value: !(firstGameTimeConsumingValue ?? false))
             }
         } else {
             var selectedIndex: Int? = nil
@@ -1170,7 +1177,8 @@ extension GameOption {
                 self == .swapScreen && $0.swapScreen == firstGame.swapScreen ||
                 self == .hideControls && ($0.getExtraBool(key: ExtraKey.forceFullSkin.rawValue) ?? false) == (firstGameTimeConsumingValue ?? false) ||
                 self == .rewind && ($0.getExtraBool(key: ExtraKey.rewind.rawValue) ?? false) == (firstGameTimeConsumingValue ?? false) ||
-                self == .inputDiagnostics && ($0.getExtraBool(key: ExtraKey.inputDiagnostics.rawValue) ?? false) == (firstGameTimeConsumingValue ?? false)
+                self == .inputDiagnostics && ($0.getExtraBool(key: ExtraKey.inputDiagnostics.rawValue) ?? false) == (firstGameTimeConsumingValue ?? false) ||
+                self == .netplaySync && ($0.getExtraBool(key: ExtraKey.netplaySync.rawValue) ?? false) == (firstGameTimeConsumingValue ?? false)
             }) {
                 if self == .jit {
                     selectedIndex = firstGame.jit ? 0 : 1
@@ -1191,6 +1199,8 @@ extension GameOption {
                 } else if self == .rewind {
                     selectedIndex = (firstGameTimeConsumingValue ?? false) ? 0 : 1
                 } else if self == .inputDiagnostics {
+                    selectedIndex = (firstGameTimeConsumingValue ?? false) ? 0 : 1
+                } else if self == .netplaySync {
                     selectedIndex = (firstGameTimeConsumingValue ?? false) ? 0 : 1
                 }
             }
@@ -1215,6 +1225,8 @@ extension GameOption {
                 detail = R.string.localizable.rewindDesc()
             } else if self == .inputDiagnostics {
                 detail = R.string.localizable.inputDiagnosticsDesc()
+            } else if self == .netplaySync {
+                detail = GameOption.netplaySyncDesc
             }
             
             OptionsSheetView.show(icon: icon,
@@ -1246,6 +1258,8 @@ extension GameOption {
                             game.updateExtra(key: ExtraKey.rewind.rawValue, value: index == 0)
                         } else if self == .inputDiagnostics {
                             game.updateExtra(key: ExtraKey.inputDiagnostics.rawValue, value: index == 0)
+                        } else if self == .netplaySync {
+                            game.updateExtra(key: ExtraKey.netplaySync.rawValue, value: index == 0)
                         }
                     }
                     accessoryChange?()
