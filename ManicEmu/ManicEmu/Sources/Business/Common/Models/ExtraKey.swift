@@ -90,6 +90,8 @@ enum ExtraKey: String {
     case symbianPackages
     /// Manic MP: per-game switch for controller input timing in the Dolphin session log
     case inputDiagnostics
+    /// Manic MP: per-game switch that pins every Dolphin setting two netplay peers must share
+    case netplaySync
     case wiiController
     case dolphinManicInterpreter
     /// Manic MP: CPU core and clock rate of the last Dolphin session, e.g. "JITARM64 100%"

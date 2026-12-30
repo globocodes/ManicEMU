@@ -588,6 +588,9 @@ enum SpecialCoreOption: String {
         if isJIT {
             full += " · fastmem arena \(configs[Self.dolphin_fastmem_arena.rawValue] == "disabled" ? "off" : "on")"
         }
+        full += " · dual core \(configs[dolphinDualCoreKey] == "disabled" ? "off" : "on")"
+        full += " · fast disc \(configs[Self.dolphin_fast_disc_speed.rawValue] == "enabled" ? "on" : "off")"
+        full += " · netplay sync \(configs[dolphinNetplaySyncMarker] == "on" ? "ON" : "off")"
         return ("\(coreName) \(clock)", full)
     }
 
@@ -610,6 +613,53 @@ enum SpecialCoreOption: String {
         }
     }
 
+    /// Dolphin's dual-core switch. Not a `SpecialCoreOption` case: Manic never set it
+    /// before netplay sync, and the core's own default is "enabled".
+    static let dolphinDualCoreKey = "dolphin_main_cpu_thread"
+
+    /// Manic MP: two Dolphins stay in step only when both emulate the same console.
+    /// The eight lockstep sessions of 2026-09 ran the iPad at a 70% CPU clock and the
+    /// iPhone at 40% (the no-JIT clock follows the device tier), both in dual core,
+    /// where the CPU and GPU threads interleave differently on every run: they could
+    /// not have agreed. With the game option "Netplay Sync Mode" on, these values
+    /// replace whatever best setup and the stored per-game options resolved to:
+    /// single core, one clock per CPU engine, normal disc speed, no VI skip. The
+    /// CPU engine is JIT when available and asked for, else the Manic interpreter, so
+    /// JIT has to be on for every device or off for every device; the run-mode line
+    /// shows which.
+    ///
+    /// Core options live in one file per core, so a session with the mode off states
+    /// dual core as well, unless the game stores its own value: otherwise the
+    /// "disabled" of the last sync session would stay in force.
+    static func applyDolphinNetplaySync(game: Game, to configs: inout [String: String]) {
+        let sync = game.getExtraBool(key: ExtraKey.netplaySync.rawValue) ?? false
+        guard sync else {
+            if configs[dolphinDualCoreKey] == nil {
+                configs[dolphinDualCoreKey] = "enabled"
+            }
+            return
+        }
+        /// The engine is decided here, the way the play screen decides it, rather
+        /// than read back from `configs`: a caller that resolves without the play
+        /// screen's options (the Diagnostics Log header) has no engine in the set
+        /// and would otherwise be told "interpreter" during a JIT session.
+        let isJIT = LibretroCore.jitAvailable() && game.jit
+        configs[Self.dolphin_cpu_core.rawValue] = isJIT ? "4" : "6"
+        /// Titles that cannot absorb the underclock keep the full clock without JIT
+        /// too. The list is keyed by disc id, so every device agrees on it.
+        let fullClock = isJIT || (game.gameIDForDolphin.map { dolphinFullClockGameIDs.contains($0) } ?? false)
+        configs[Self.dolphin_cpu_clock_rate.rawValue] = fullClock ? "1.00" : "0.70"
+        configs[dolphinDualCoreKey] = "disabled"
+        configs[Self.dolphin_fast_disc_speed.rawValue] = "disabled"
+        configs[Self.dolphin_vi_skip.rawValue] = "disabled"
+        configs[Self.dolphin_skip_gc_bios.rawValue] = "disabled"
+        configs[dolphinNetplaySyncMarker] = "on"
+    }
+
+    /// Not a core option: carried in the resolved set only so `dolphinRunMode` can
+    /// say the mode was applied. Removed before the set reaches the core.
+    static let dolphinNetplaySyncMarker = "manic_netplay_sync"
+
     static func resolvedCoreConfigs(game: Game,
                                     optimizationCoreConfigs: [Self: String],
                                     safeMode: Bool) -> [String: String]? {
@@ -627,6 +677,9 @@ enum SpecialCoreOption: String {
         // SoftGPU stays available; only its rasterizer JIT needs executable memory.
         if game.gameType == .psp, !LibretroCore.jitAvailable() || !game.jit {
             resolvedCoreConfigs[Self.ppsspp_software_rendering_jit.rawValue] = "disabled"
+        }
+        if game.isDolphinCore {
+            applyDolphinNetplaySync(game: game, to: &resolvedCoreConfigs)
         }
         return resolvedCoreConfigs
     }
