@@ -1453,6 +1453,13 @@ extension PlayViewController {
         guard !isWFCConnect else {
             return false
         }
+        // Lockstep netplay: the peer waits for this device's input every frame, so
+        // stopping the loop here freezes the other player too. Keep the game running
+        // under the menu, as a Wi-Fi Connection session already does.
+        if manicGame.isLibretroType, LibretroNetplaySession.shared.isNetplay {
+            PlayDiagnosticsLogger.shared.log("App", "pause skipped: netplay session is live")
+            return false
+        }
         var didPause = false
         if manicGame.isCitra3DS {
             citraCore?.pause()
