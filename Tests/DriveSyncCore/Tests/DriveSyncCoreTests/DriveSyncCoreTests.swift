@@ -38,8 +38,22 @@ final class FakeDrive: DriveRemote, @unchecked Sendable {
         return "id\(nextID)"
     }
 
+    private var listingHook: (at: Int, work: @Sendable () async -> Void)?
+
+    /// Runs `work` just before the listing `count` listings from now, to
+    /// play another device writing in between.
+    func beforeListing(_ count: Int, _ work: @escaping @Sendable () async -> Void) {
+        locked { listingHook = (lists + count, work) }
+    }
+
     func listAll() async throws -> [DriveEntry] {
-        locked {
+        let due: (@Sendable () async -> Void)? = locked {
+            guard let hook = listingHook, lists + 1 == hook.at else { return nil }
+            listingHook = nil
+            return hook.work
+        }
+        await due?()
+        return locked {
             lists += 1
             return Array(entries.values)
         }
@@ -549,4 +563,576 @@ final class DriveSyncCoreTests: XCTestCase {
 final class Box<T>: @unchecked Sendable {
     var value: T
     init(_ value: T) { self.value = value }
+}
+
+// MARK: - The shared town (BP-ST-I19)
+
+/// The shared town's store and lock against the same in-memory Drive: two
+/// devices, each with its own GCI folder and ledger.
+final class SharedTownTests: XCTestCase {
+    static let town = "01-GAFE-DobutsunomoriP_MURA.gci"
+    static let nes = "01-GAFE-DobutsunomoriP_F_SAVE.gci"
+    static let other = "01-GM4E-MarioKart Double Dash!!.gci"
+    static let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    var scratch: URL!
+    var drive: FakeDrive!
+
+    override func setUp() {
+        scratch = FileManager.default.temporaryDirectory.appendingPathComponent("sharedtown-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        drive = FakeDrive()
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: scratch)
+    }
+
+    struct Device {
+        let name: String
+        let gcUser: URL
+        let shelf: TownCardShelf
+        let town: SharedTownSync
+        let cards: GameCubeCardSync
+
+        /// Writes a card file of the shared town, wherever that card is now.
+        func write(_ data: Data, _ name: String = SharedTownTests.town) throws {
+            let folder = shelf.folder(of: .shared)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try data.write(to: folder.appendingPathComponent(name))
+        }
+
+        func read(_ name: String = SharedTownTests.town) -> Data? {
+            try? Data(contentsOf: shelf.folder(of: .shared).appendingPathComponent(name))
+        }
+
+        func writeSlot(_ data: Data, _ name: String) throws {
+            try FileManager.default.createDirectory(at: shelf.slot, withIntermediateDirectories: true)
+            try data.write(to: shelf.slot.appendingPathComponent(name))
+        }
+
+        func readSlot(_ name: String) -> Data? {
+            try? Data(contentsOf: shelf.slot.appendingPathComponent(name))
+        }
+
+        var history: [String] {
+            let folder = gcUser.appendingPathComponent(".history/shared-town")
+            return ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
+        }
+    }
+
+    func device(_ name: String) -> Device {
+        let home = scratch.appendingPathComponent(name)
+        let gcUser = home.appendingPathComponent("dolphin-emu/User/GC")
+        try? FileManager.default.createDirectory(at: gcUser, withIntermediateDirectories: true)
+        let town = SharedTownSync(store: DriveSyncStore(remote: drive),
+                                  gcUser: gcUser,
+                                  ledgerURL: home.appendingPathComponent("ledger-shared-town.json"),
+                                  deviceID: "id-\(name)",
+                                  deviceName: name,
+                                  pause: { _ in })
+        let cards = GameCubeCardSync(store: DriveSyncStore(remote: drive),
+                                     gcUser: gcUser,
+                                     ledgerURL: home.appendingPathComponent("ledger.json"),
+                                     deviceID: "id-\(name)",
+                                     deviceName: name)
+        return Device(name: name, gcUser: gcUser, shelf: TownCardShelf(gcUser: gcUser), town: town, cards: cards)
+    }
+
+    func card(_ fill: UInt8, blocks: Int = 2) -> Data {
+        Data(repeating: fill, count: GCIFile.headerSize + blocks * GCIFile.blockSize)
+    }
+
+    func uploaded(_ result: SharedTownSyncResult, file: StaticString = #filePath, line: UInt = #line) throws -> SharedTownVersion {
+        guard case .uploaded(let version) = result else {
+            XCTFail("expected an upload, got \(result)", file: file, line: line)
+            throw DriveSyncError.badResponse("test")
+        }
+        return version
+    }
+
+    func head() throws -> SharedTownVersion {
+        let data = try XCTUnwrap(drive.content(at: "Manic MP/shared-town/town.json"))
+        return try JSONDecoder.driveSync.decode(SharedTownVersion.self, from: data)
+    }
+
+    // MARK: Store
+
+    func testWhichFilesAreAnimalCrossings() {
+        XCTAssertTrue(TownCardFiles.belongs(Self.town))
+        XCTAssertTrue(TownCardFiles.belongs(Self.nes))
+        XCTAssertFalse(TownCardFiles.belongs(Self.other))
+        XCTAssertFalse(TownCardFiles.belongs("01-GAFE-DobutsunomoriP_MURA.gci.2026-11-13T19-04-11Z"))
+        XCTAssertFalse(TownCardFiles.belongs("GAFE.gci"))
+    }
+
+    func testTheWholeFileSetGoesToItsOwnFolderAndComesDownOnTheOtherDevice() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        try ipad.write(card(1))
+        try ipad.write(card(2), Self.nes)
+
+        let version = try uploaded(try await ipad.town.sync(download: true, buildStamp: 0x4B1A8A2D, now: Self.t0))
+        XCTAssertEqual(Set(version.files.keys), [Self.town, Self.nes])
+        XCTAssertNil(version.parent)
+        XCTAssertEqual(try head(), version)
+        XCTAssertTrue(drive.filePaths.allSatisfy { $0.hasPrefix("Manic MP/shared-town/") }, "nothing of the shared town lands in gc/")
+        XCTAssertNotNil(drive.entry(at: "Manic MP/shared-town/versions/\(version.id).json"))
+        XCTAssertEqual(drive.content(at: "Manic MP/shared-town/files/\(DriveSyncHash.md5(card(1))).\(Self.town)"), card(1))
+
+        let down = try await iphone.town.sync(download: true, now: Self.t0)
+        XCTAssertEqual(down, .downloaded(version))
+        XCTAssertEqual(iphone.read(), card(1))
+        XCTAssertEqual(iphone.read(Self.nes), card(2))
+        XCTAssertTrue(iphone.history.isEmpty)
+    }
+
+    func testACardWriteUploadsOnlyTheFileThatChanged() async throws {
+        let ipad = device("GloboPad")
+        try ipad.write(card(1))
+        try ipad.write(card(2), Self.nes)
+        let first = try uploaded(try await ipad.town.sync(download: false, now: Self.t0))
+
+        try ipad.write(card(3))
+        let before = drive.uploads
+        let second = try uploaded(try await ipad.town.sync(download: false, buildStamp: 7, now: Self.t0.addingTimeInterval(300)))
+        XCTAssertEqual(drive.uploads - before, 3, "the town file, the version and the head")
+        XCTAssertEqual(second.parent, first.id)
+        XCTAssertEqual(second.buildStamp, 7)
+        XCTAssertEqual(second.files[Self.nes], first.files[Self.nes])
+        XCTAssertGreaterThan(second.id, first.id, "version names sort by time")
+
+        // The first version is still whole in Drive.
+        XCTAssertEqual(drive.content(at: "Manic MP/shared-town/files/\(DriveSyncHash.md5(card(1))).\(Self.town)"), card(1))
+        let ids = try await ipad.town.versionIDs()
+        XCTAssertEqual(ids, [second.id, first.id])
+    }
+
+    func testInSyncSendsAndFetchesNothing() async throws {
+        let ipad = device("GloboPad")
+        try ipad.write(card(1))
+        _ = try await ipad.town.sync(download: true, now: Self.t0)
+        let uploads = drive.uploads
+        let downloads = drive.downloads
+        let again = try await ipad.town.sync(download: true, now: Self.t0)
+        XCTAssertEqual(again, .unchanged)
+        XCTAssertEqual(drive.uploads, uploads)
+        XCTAssertEqual(drive.downloads, downloads, "an unchanged head is recognised from the listing")
+        let changed = await ipad.town.hasLocalChanges()
+        XCTAssertFalse(changed)
+    }
+
+    func testNothingAnywhereIsEmpty() async throws {
+        let ipad = device("GloboPad")
+        let result = try await ipad.town.sync(download: true, now: Self.t0)
+        XCTAssertEqual(result, .empty)
+        XCTAssertEqual(drive.uploads, 0)
+    }
+
+    func testAnOlderTownNeverReplacesANewerOne() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        try ipad.write(card(1))
+        _ = try await ipad.town.sync(download: true, now: Self.t0)
+        _ = try await iphone.town.sync(download: true, now: Self.t0)
+
+        try ipad.write(card(2))
+        let newer = try uploaded(try await ipad.town.sync(download: false, now: Self.t0.addingTimeInterval(60)))
+
+        // The iPhone still holds the old town and has not played.
+        let uploads = drive.uploads
+        let midPlay = try await iphone.town.sync(download: false, now: Self.t0.addingTimeInterval(120))
+        XCTAssertEqual(midPlay, .behind(newer))
+        XCTAssertEqual(drive.uploads, uploads)
+        XCTAssertEqual(iphone.read(), card(1), "the card in use is not replaced under the game")
+
+        let pulled = try await iphone.town.sync(download: true, now: Self.t0.addingTimeInterval(180))
+        XCTAssertEqual(pulled, .downloaded(newer))
+        XCTAssertEqual(iphone.read(), card(2))
+        XCTAssertEqual(iphone.history.count, 1, "the replaced card is kept on the device")
+        XCTAssertEqual(try head(), newer)
+    }
+
+    func testBothMovedOnIsAForkWithBothVersionsKept() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        try ipad.write(card(1))
+        let base = try uploaded(try await ipad.town.sync(download: true, now: Self.t0))
+        _ = try await iphone.town.sync(download: true, now: Self.t0)
+
+        try ipad.write(card(2))
+        let remote = try uploaded(try await ipad.town.sync(download: false, now: Self.t0.addingTimeInterval(60)))
+        try iphone.write(card(3))   // played offline meanwhile
+
+        let result = try await iphone.town.sync(download: true, now: Self.t0.addingTimeInterval(120))
+        guard case .fork(let fork) = result else { return XCTFail("expected a fork, got \(result)") }
+        XCTAssertEqual(fork.remote, remote)
+        XCTAssertEqual(fork.local.parent, base.id)
+        XCTAssertEqual(fork.local.files[Self.town]?.md5, DriveSyncHash.md5(card(3)))
+        XCTAssertEqual(try head(), remote, "the head does not move until someone picks")
+        XCTAssertEqual(iphone.read(), card(3))
+        XCTAssertNotNil(drive.entry(at: "Manic MP/shared-town/versions/\(fork.local.id).json"), "the other side is in Drive too")
+
+        // Asked again later: the same fork, and not another copy of it.
+        let count = drive.filePaths.count
+        let again = try await iphone.town.sync(download: true, now: Self.t0.addingTimeInterval(500))
+        XCTAssertEqual(again, .fork(fork))
+        XCTAssertEqual(drive.filePaths.count, count)
+    }
+
+    func testKeepingThisDevicesSideOfAForkMakesItTheHead() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        try ipad.write(card(1))
+        _ = try await ipad.town.sync(download: true, now: Self.t0)
+        _ = try await iphone.town.sync(download: true, now: Self.t0)
+        try ipad.write(card(2))
+        let remote = try uploaded(try await ipad.town.sync(download: false, now: Self.t0.addingTimeInterval(60)))
+        try iphone.write(card(3))
+        _ = try await iphone.town.sync(download: true, now: Self.t0.addingTimeInterval(120))
+
+        let kept = try uploaded(try await iphone.town.resolve(keep: .local, now: Self.t0.addingTimeInterval(180)))
+        XCTAssertEqual(kept.parent, remote.id)
+        XCTAssertEqual(try head(), kept)
+        XCTAssertNotNil(drive.entry(at: "Manic MP/shared-town/versions/\(remote.id).json"), "the side not kept stays restorable")
+
+        // The iPad never played on: it simply follows.
+        let follows = try await ipad.town.sync(download: true, now: Self.t0.addingTimeInterval(240))
+        XCTAssertEqual(follows, .downloaded(kept))
+        XCTAssertEqual(ipad.read(), card(3))
+    }
+
+    func testKeepingDrivesSideOfAForkKeepsThisDevicesCardInHistory() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        try ipad.write(card(1))
+        _ = try await ipad.town.sync(download: true, now: Self.t0)
+        _ = try await iphone.town.sync(download: true, now: Self.t0)
+        try ipad.write(card(2))
+        let remote = try uploaded(try await ipad.town.sync(download: false, now: Self.t0.addingTimeInterval(60)))
+        try iphone.write(card(3))
+
+        let result = try await iphone.town.resolve(keep: .remote, now: Self.t0.addingTimeInterval(180))
+        XCTAssertEqual(result, .downloaded(remote))
+        XCTAssertEqual(iphone.read(), card(2))
+        XCTAssertEqual(iphone.history.count, 1)
+        let settled = try await iphone.town.sync(download: true, now: Self.t0.addingTimeInterval(240))
+        XCTAssertEqual(settled, .unchanged)
+    }
+
+    func testTwoTownsThatNeverMetAreAFork() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        try ipad.write(card(1))
+        try iphone.write(card(9))
+        _ = try await ipad.town.sync(download: true, now: Self.t0)
+        let result = try await iphone.town.sync(download: true, now: Self.t0.addingTimeInterval(60))
+        guard case .fork = result else { return XCTFail("expected a fork, got \(result)") }
+        XCTAssertEqual(iphone.read(), card(9))
+    }
+
+    func testACardCaughtMidWriteIsNotUploaded() async throws {
+        let ipad = device("GloboPad")
+        try ipad.write(card(1))
+        _ = try await ipad.town.sync(download: false, now: Self.t0)
+        try ipad.write(Data(card(2).dropLast(100)))
+        let uploads = drive.uploads
+        let result = try await ipad.town.sync(download: false, now: Self.t0.addingTimeInterval(60))
+        XCTAssertEqual(result, .notReady([Self.town]))
+        XCTAssertEqual(drive.uploads, uploads)
+    }
+
+    func testADamagedDownloadLeavesTheLocalCardAlone() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        try ipad.write(card(1))
+        try ipad.write(card(2), Self.nes)
+        _ = try await ipad.town.sync(download: true, now: Self.t0)
+        _ = try await iphone.town.sync(download: true, now: Self.t0)
+        try ipad.write(card(3))
+        try ipad.write(card(4), Self.nes)
+        _ = try await ipad.town.sync(download: false, now: Self.t0.addingTimeInterval(60))
+
+        drive.corruptDownloads = true
+        do {
+            _ = try await iphone.town.sync(download: true, now: Self.t0.addingTimeInterval(120))
+            XCTFail("a damaged download must not pass")
+        } catch {}
+        XCTAssertEqual(iphone.read(), card(1))
+        XCTAssertEqual(iphone.read(Self.nes), card(2), "no file of the set is replaced unless all arrived whole")
+
+        drive.corruptDownloads = false
+        _ = try await iphone.town.sync(download: true, now: Self.t0.addingTimeInterval(180))
+        XCTAssertEqual(iphone.read(), card(3))
+        XCTAssertEqual(iphone.read(Self.nes), card(4))
+    }
+
+    func testAnOlderVersionCanBePutBack() async throws {
+        let ipad = device("GloboPad")
+        try ipad.write(card(1))
+        let first = try uploaded(try await ipad.town.sync(download: false, now: Self.t0))
+        try ipad.write(card(2))
+        let second = try uploaded(try await ipad.town.sync(download: false, now: Self.t0.addingTimeInterval(60)))
+
+        let restored = try await ipad.town.restore(versionID: first.id)
+        XCTAssertEqual(restored, first)
+        XCTAssertEqual(ipad.read(), card(1))
+        let third = try uploaded(try await ipad.town.sync(download: true, now: Self.t0.addingTimeInterval(120)))
+        XCTAssertEqual(third.parent, second.id, "a restore is a new version, not a rewind")
+        XCTAssertEqual(third.digests, first.digests)
+    }
+
+    func testDriveRecordsTheDiscBuildOfTheLastSave() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        try ipad.write(card(1))
+        _ = try await ipad.town.sync(download: false, buildStamp: 0x4B1A8A2D, now: Self.t0)
+
+        let status = try await iphone.town.status(now: Self.t0)
+        XCTAssertEqual(status.head?.buildStamp, 0x4B1A8A2D)
+        XCTAssertEqual(status.head?.deviceName, "GloboPad")
+        XCTAssertEqual(status.head?.savedAt, Self.t0)
+        XCTAssertNil(status.holder)
+
+        try ipad.write(card(2))
+        _ = try await ipad.town.sync(download: false, buildStamp: nil, now: Self.t0.addingTimeInterval(60))
+        let unknown = try await iphone.town.status(now: Self.t0)
+        XCTAssertNotNil(unknown.head)
+        XCTAssertNil(unknown.head?.buildStamp, "a save from a build that did not say is not the old stamp")
+    }
+
+    // MARK: Lock
+
+    func testWhileOneDevicePlaysTheOtherIsOfferedJoiningOnly() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        let taken = try await ipad.town.take(address: "192.168.1.20:47111", buildStamp: 0x4B1A8A2D, now: Self.t0)
+        XCTAssertEqual(taken, .taken)
+        let held = await ipad.town.ledger.lockHeld
+        XCTAssertTrue(held)
+
+        let refused = try await iphone.town.take(address: nil, now: Self.t0.addingTimeInterval(30))
+        guard case .heldBy(let keeper) = refused else { return XCTFail("expected the lock to be held, got \(refused)") }
+        XCTAssertEqual(keeper.deviceName, "GloboPad")
+        XCTAssertEqual(keeper.address, "192.168.1.20:47111")
+        XCTAssertEqual(keeper.buildStamp, 0x4B1A8A2D)
+        let phoneHolds = await iphone.town.ledger.lockHeld
+        XCTAssertFalse(phoneHolds)
+
+        let status = try await iphone.town.status(now: Self.t0.addingTimeInterval(30))
+        XCTAssertEqual(status.holder?.deviceID, "id-GloboPad")
+        let own = try await ipad.town.status(now: Self.t0.addingTimeInterval(30))
+        XCTAssertNil(own.holder, "a device is not locked out by itself")
+        XCTAssertTrue(own.holdsLock)
+    }
+
+    func testTheLockCountsForTenMinutesAfterTheLastHeartbeat() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        _ = try await ipad.town.take(address: nil, now: Self.t0)
+
+        let nine = try await iphone.town.status(now: Self.t0.addingTimeInterval(9 * 60))
+        XCTAssertNotNil(nine.holder)
+
+        let beat = try await ipad.town.heartbeat(address: "10.0.0.2:1", now: Self.t0.addingTimeInterval(9 * 60))
+        XCTAssertEqual(beat, .held)
+        let eighteen = try await iphone.town.status(now: Self.t0.addingTimeInterval(18 * 60))
+        XCTAssertEqual(eighteen.holder?.address, "10.0.0.2:1", "the heartbeat renewed it and carries the address")
+
+        // The iPad goes quiet (crash, no network).
+        let twenty = try await iphone.town.status(now: Self.t0.addingTimeInterval(20 * 60))
+        XCTAssertNil(twenty.holder)
+        let taken = try await iphone.town.take(address: nil, now: Self.t0.addingTimeInterval(20 * 60))
+        XCTAssertEqual(taken, .taken)
+    }
+
+    func testReleasingFreesTheTownAtOnce() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        _ = try await ipad.town.take(address: "10.0.0.2:1", now: Self.t0)
+        try await ipad.town.release(now: Self.t0.addingTimeInterval(60))
+        let held = await ipad.town.ledger.lockHeld
+        XCTAssertFalse(held)
+        let taken = try await iphone.town.take(address: nil, now: Self.t0.addingTimeInterval(61))
+        XCTAssertEqual(taken, .taken)
+        let beat = try await ipad.town.heartbeat(address: nil, now: Self.t0.addingTimeInterval(120))
+        XCTAssertEqual(beat, .notHeld)
+    }
+
+    func testTakeOverClaimsTheLockAndTheOldHolderFindsOut() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        _ = try await ipad.town.take(address: nil, now: Self.t0)
+
+        let taken = try await iphone.town.take(address: "10.0.0.3:1", takeOver: true, now: Self.t0.addingTimeInterval(60))
+        XCTAssertEqual(taken, .taken, "the re-check does not give way to the device it took over from")
+
+        // The iPad was alive after all: its next heartbeat says so.
+        let beat = try await ipad.town.heartbeat(address: nil, now: Self.t0.addingTimeInterval(120))
+        guard case .lost(let to) = beat else { return XCTFail("expected the lock to be lost, got \(beat)") }
+        XCTAssertEqual(to.deviceName, "GloboPhone")
+        let held = await ipad.town.ledger.lockHeld
+        XCTAssertFalse(held)
+
+        let after = try await iphone.town.heartbeat(address: "10.0.0.3:1", now: Self.t0.addingTimeInterval(180))
+        XCTAssertEqual(after, .held)
+        let status = try await ipad.town.status(now: Self.t0.addingTimeInterval(181))
+        XCTAssertEqual(status.holder?.deviceID, "id-GloboPhone")
+    }
+
+    func testOfTwoDevicesStartingTogetherTheLaterGivesWayAtTheRecheck() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        // Both looked before either wrote: each found the town free.
+        try await ipad.town.claim(over: nil, address: nil, buildStamp: nil, now: Self.t0)
+        try await iphone.town.claim(over: nil, address: nil, buildStamp: nil, now: Self.t0.addingTimeInterval(1))
+
+        let first = try await ipad.town.recheck(now: Self.t0.addingTimeInterval(4))
+        XCTAssertEqual(first, .taken)
+        let second = try await iphone.town.recheck(now: Self.t0.addingTimeInterval(5))
+        guard case .heldBy(let keeper) = second else { return XCTFail("expected the later device to give way, got \(second)") }
+        XCTAssertEqual(keeper.deviceID, "id-GloboPad")
+        let phoneHolds = await iphone.town.ledger.lockHeld
+        XCTAssertFalse(phoneHolds)
+        let beat = try await ipad.town.heartbeat(address: nil, now: Self.t0.addingTimeInterval(120))
+        XCTAssertEqual(beat, .held)
+    }
+
+    func testTwoDevicesThatBothGotInAreToldAtTheHeartbeat() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        // Neither saw the other even at the re-check (Drive listed late).
+        try await ipad.town.claim(over: nil, address: nil, buildStamp: nil, now: Self.t0)
+        try await iphone.town.claim(over: nil, address: nil, buildStamp: nil, now: Self.t0.addingTimeInterval(1))
+
+        let first = try await ipad.town.heartbeat(address: nil, now: Self.t0.addingTimeInterval(120))
+        guard case .contested(let other) = first else { return XCTFail("expected a contested lock, got \(first)") }
+        XCTAssertEqual(other.deviceID, "id-GloboPhone")
+        let second = try await iphone.town.heartbeat(address: nil, now: Self.t0.addingTimeInterval(121))
+        guard case .lost = second else { return XCTFail("expected the later device to lose, got \(second)") }
+        let settled = try await ipad.town.heartbeat(address: nil, now: Self.t0.addingTimeInterval(240))
+        XCTAssertEqual(settled, .held)
+    }
+
+    func testADeviceThatWentQuietPastTheGraceGivesWayToWhoeverTookTheTown() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        _ = try await ipad.town.take(address: nil, now: Self.t0)
+        // The iPad is suspended; eleven minutes on the iPhone takes the free town.
+        let taken = try await iphone.town.take(address: nil, now: Self.t0.addingTimeInterval(11 * 60))
+        XCTAssertEqual(taken, .taken)
+
+        let back = try await ipad.town.heartbeat(address: nil, now: Self.t0.addingTimeInterval(12 * 60))
+        guard case .lost(let to) = back else { return XCTFail("expected the returning device to give way, got \(back)") }
+        XCTAssertEqual(to.deviceID, "id-GloboPhone")
+        let beat = try await iphone.town.heartbeat(address: nil, now: Self.t0.addingTimeInterval(13 * 60))
+        XCTAssertEqual(beat, .held)
+    }
+
+    func testAHeadThatMovedDuringAnUploadIsNotOverwritten() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        try ipad.write(card(1))
+        _ = try await ipad.town.sync(download: true, now: Self.t0)
+        _ = try await iphone.town.sync(download: true, now: Self.t0)
+        try ipad.write(card(2))
+        try iphone.write(card(3))
+
+        // The iPhone's upload lands between the iPad's listing and its head write.
+        drive.beforeListing(2) {
+            _ = try? await iphone.town.sync(download: false, now: Self.t0.addingTimeInterval(60))
+        }
+        do {
+            _ = try await ipad.town.sync(download: false, now: Self.t0.addingTimeInterval(61))
+            XCTFail("the head moved: the upload must stop")
+        } catch {}
+        XCTAssertEqual(try head().files[Self.town]?.md5, DriveSyncHash.md5(card(3)))
+        let next = try await ipad.town.sync(download: false, now: Self.t0.addingTimeInterval(120))
+        guard case .fork = next else { return XCTFail("expected a fork, got \(next)") }
+    }
+
+    func testTheSharedTownCanStartAsACopyOfMyTown() throws {
+        let ipad = device("GloboPad")
+        try ipad.writeSlot(card(1), Self.town)
+        try ipad.writeSlot(card(5), Self.other)
+        XCTAssertTrue(try ipad.shelf.seedSharedFromMine())
+        XCTAssertEqual(ipad.read(), card(1))
+        XCTAssertEqual(ipad.shelf.names(in: ipad.shelf.folder(of: .shared)), [Self.town])
+        XCTAssertEqual(ipad.readSlot(Self.town), card(1))
+        XCTAssertFalse(try ipad.shelf.seedSharedFromMine(), "never over a shared town that exists")
+    }
+
+    func testLongDeviceNamesFitADriveProperty() {
+        let clipped = SharedTownText.clipped(String(repeating: "島", count: 60))
+        XCTAssertEqual(clipped.utf8.count, 78)
+        XCTAssertEqual(SharedTownText.clipped("GloboPad"), "GloboPad")
+    }
+
+    // MARK: The two cards on a device
+
+    func testSwappingMovesOnlyAnimalCrossingsFilesAndBack() throws {
+        let ipad = device("GloboPad")
+        try ipad.writeSlot(card(1), Self.town)      // My town
+        try ipad.writeSlot(card(5), Self.other)
+        try ipad.write(card(7))                     // the shared town, beside the slot
+        XCTAssertEqual(ipad.shelf.inSlot, .mine)
+
+        try ipad.shelf.swap(to: .shared)
+        XCTAssertEqual(ipad.shelf.inSlot, .shared)
+        XCTAssertEqual(ipad.readSlot(Self.town), card(7))
+        XCTAssertEqual(ipad.readSlot(Self.other), card(5), "other games' saves stay in the slot")
+        XCTAssertEqual(ipad.read(), card(7), "the sync follows the card into the slot")
+        XCTAssertEqual(ipad.shelf.names(in: ipad.shelf.folder(of: .mine)), [Self.town])
+
+        try ipad.shelf.swap(to: .shared)            // again: nothing moves
+        XCTAssertEqual(ipad.readSlot(Self.town), card(7))
+
+        try ipad.shelf.swap(to: .mine)
+        XCTAssertEqual(ipad.shelf.inSlot, .mine)
+        XCTAssertEqual(ipad.readSlot(Self.town), card(1))
+        XCTAssertEqual(ipad.read(), card(7))
+    }
+
+    func testTheOrdinarySyncLeavesTheSharedTownInTheSlotAlone() async throws {
+        let ipad = device("GloboPad")
+        let iphone = device("GloboPhone")
+        // My town and another game are in Drive's gc/ from the iPhone.
+        try iphone.writeSlot(card(1), Self.town)
+        try iphone.writeSlot(card(5), Self.other)
+        _ = try await iphone.cards.reconcile(resolve: nil)
+
+        // On the iPad the shared town sits in the slot.
+        try ipad.write(card(7))
+        try ipad.shelf.swap(to: .shared)
+        let report = try await ipad.cards.reconcile(resolve: nil)
+        XCTAssertEqual(report.downloaded, ["USA/Card A/\(Self.other)"])
+        XCTAssertTrue(report.uploaded.isEmpty)
+        XCTAssertTrue(report.unresolved.isEmpty)
+        XCTAssertEqual(ipad.readSlot(Self.town), card(7), "My town is not loaded over the shared town")
+        XCTAssertEqual(drive.content(at: "Manic MP/gc/USA/Card A/\(Self.town)"), card(1), "the shared town is not sent as My town")
+        let changed = await ipad.cards.hasLocalChanges()
+        XCTAssertFalse(changed)
+
+        // Back to My town: the ordinary sync sees it again.
+        try ipad.shelf.swap(to: .mine)
+        let back = try await ipad.cards.reconcile(resolve: nil)
+        XCTAssertEqual(back.downloaded, ["USA/Card A/\(Self.town)"])
+        XCTAssertEqual(ipad.readSlot(Self.town), card(1))
+    }
+
+    func testTheSharedTownSyncsFromTheSlotWhileItIsThere() async throws {
+        let ipad = device("GloboPad")
+        try ipad.write(card(7))
+        _ = try await ipad.town.sync(download: false, now: Self.t0)
+        try ipad.shelf.swap(to: .shared)
+        let same = try await ipad.town.sync(download: false, now: Self.t0.addingTimeInterval(10))
+        XCTAssertEqual(same, .unchanged)
+
+        let before = await ipad.town.localSignature()
+        try ipad.writeSlot(card(8), Self.town)      // the game writes the card
+        let after = await ipad.town.localSignature()
+        XCTAssertNotEqual(before, after)
+        let sent = try uploaded(try await ipad.town.sync(download: false, now: Self.t0.addingTimeInterval(20)))
+        XCTAssertEqual(sent.files[Self.town]?.md5, DriveSyncHash.md5(card(8)))
+    }
 }

@@ -20,6 +20,8 @@
 //      gc/<region>/Card A/<file>.gci     mirrors dolphin-emu/User/GC/<region>/Card A/
 //      history/gc/<region>/Card A/<file>.gci.<stamp>.<device>   last 10 per file
 //      devices/<device id>.json          one lease + last-sync record per device
+//      shared-town/                      the Animal Crossing shared town (BP-ST-D7,
+//                                        BP-ST-I19): see `SharedTownSync` below
 //
 //  The rule for one file, from three md5s (local L, Drive R, and B = the
 //  version this device last had in common with Drive, kept in the ledger):
@@ -447,10 +449,20 @@ actor GameCubeCardSync {
             let folder = gcUser.appendingPathComponent(region).appendingPathComponent(Self.slot)
             guard let names = try? fileManager.contentsOfDirectory(atPath: folder.path) else { continue }
             for name in names where name.lowercased().hasSuffix(".gci") {
-                paths.append("\(region)/\(Self.slot)/\(name)")
+                let path = "\(region)/\(Self.slot)/\(name)"
+                if !isSharedTownFile(path) { paths.append(path) }
             }
         }
         return paths
+    }
+
+    /// While the shared town's card is in the game's slot, its files belong
+    /// to `SharedTownSync` and its Drive folder. This sync then neither sends
+    /// them to `gc/` (that is "My town") nor loads My town over them.
+    private func isSharedTownFile(_ path: String) -> Bool {
+        let parts = path.split(separator: "/").map(String.init)
+        guard parts.count == 3, parts[0] == TownCardShelf.region, TownCardFiles.belongs(parts[2]) else { return false }
+        return TownCardShelf(gcUser: gcUser).inSlot == .shared
     }
 
     private func modificationDate(_ url: URL) -> Date? {
@@ -476,7 +488,8 @@ actor GameCubeCardSync {
         var cards: [String: DriveEntry] = [:]
         for region in try await store.folders(in: ["gc"]) {
             for file in try await store.files(in: ["gc", region.name, Self.slot]) where file.name.lowercased().hasSuffix(".gci") {
-                cards["\(region.name)/\(Self.slot)/\(file.name)"] = file
+                let path = "\(region.name)/\(Self.slot)/\(file.name)"
+                if !isSharedTownFile(path) { cards[path] = file }
             }
         }
         return cards
@@ -648,5 +661,740 @@ actor GameCubeCardSync {
     func ensureRemoteFolder() async throws {
         try await store.refresh()
         try await store.ensureRoot()
+    }
+}
+
+// MARK: - The shared town (BP-ST-D7, BP-ST-I19)
+//
+//  The Animal Crossing town two devices live in has a Drive folder of its own,
+//  apart from `gc/` (which stays "My town"):
+//
+//    shared-town/
+//      town.json                   the head: the version every device should hold
+//      versions/<version id>.json  one per upload; never deleted
+//      files/<md5>.<card file>     the bytes, stored once per content
+//      players/<device id>.json    each device's playing record: the lock
+//
+//  The whole card file set (the town, the NES saves, the travel records) is
+//  one version. An upload sends the files Drive does not have yet, then the
+//  version, then the head, so a reader never finds half a set and every
+//  version stays restorable. The rule is the one above, applied to the set:
+//  from this device's files L, the head R and the version B they last had in
+//  common, a device uploads only when R is still B, downloads only when L is
+//  still B, and otherwise reports a fork with both versions kept.
+//
+//  The lock is the playing record. It counts for ten minutes after its last
+//  heartbeat, which is Drive's own modification time of the record, so two
+//  devices do not have to agree on the time. Drive has no strict lock: a
+//  device writes its record, waits a few seconds and reads again, and of two
+//  devices that both got in the later one gives way.
+
+/// Which files in Dolphin's GCI folder are Animal Crossing's (`GAFE`).
+/// Dolphin names a GCI `<maker>-<game>-<file>.gci`.
+enum TownCardFiles {
+    static let gameCode = "GAFE"
+
+    static func belongs(_ name: String) -> Bool {
+        guard name.lowercased().hasSuffix(".gci") else { return false }
+        let parts = name.split(separator: "-", maxSplits: 2, omittingEmptySubsequences: false)
+        return parts.count == 3 && parts[1] == gameCode
+    }
+}
+
+enum TownCard: String, Sendable {
+    /// The operator's own town, synced through `gc/` like every other card.
+    case mine
+    case shared
+}
+
+/// The two Animal Crossing cards on a device: one is in the game's slot
+/// (`USA/Card A`), the other waits beside it in `.towns/<card>/`. A marker
+/// file says which is which; without one the slot holds "My town".
+struct TownCardShelf {
+    static let region = "USA"
+
+    /// `Documents/dolphin-emu/User/GC`
+    let gcUser: URL
+
+    private var fileManager: FileManager { FileManager.default }
+    var slot: URL { gcUser.appendingPathComponent(Self.region).appendingPathComponent(GameCubeCardSync.slot) }
+    private var shelf: URL { gcUser.appendingPathComponent(".towns") }
+    private var marker: URL { shelf.appendingPathComponent("in-slot") }
+
+    var inSlot: TownCard {
+        guard let text = try? String(contentsOf: marker, encoding: .utf8) else { return .mine }
+        return TownCard(rawValue: text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? .mine
+    }
+
+    /// Where `card`'s files are right now.
+    func folder(of card: TownCard) -> URL {
+        card == inSlot ? slot : shelf.appendingPathComponent(card.rawValue)
+    }
+
+    func names(in folder: URL) -> [String] {
+        ((try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []).filter(TownCardFiles.belongs).sorted()
+    }
+
+    /// Puts `card` in the game's slot and the other one beside it. Only the
+    /// Animal Crossing files move. Never call it while the game runs. Calling
+    /// it again for the card already in the slot finishes a swap cut short.
+    func swap(to card: TownCard) throws {
+        let previous = inSlot
+        if previous != card {
+            try move(from: slot, to: shelf.appendingPathComponent(previous.rawValue))
+            try fileManager.createDirectory(at: shelf, withIntermediateDirectories: true)
+            try Data(card.rawValue.utf8).write(to: marker, options: .atomic)
+        }
+        if names(in: slot).isEmpty {
+            try move(from: shelf.appendingPathComponent(card.rawValue), to: slot)
+        }
+    }
+
+    /// Starts the shared town as a copy of "My town" when this device has
+    /// no shared town yet. False when it already has one or there is no
+    /// town to copy.
+    func seedSharedFromMine() throws -> Bool {
+        let source = folder(of: .mine)
+        let destination = folder(of: .shared)
+        let copying = names(in: source)
+        guard source != destination, !copying.isEmpty, names(in: destination).isEmpty else { return false }
+        try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
+        for name in copying {
+            try fileManager.copyItem(at: source.appendingPathComponent(name), to: destination.appendingPathComponent(name))
+        }
+        return true
+    }
+
+    private func move(from source: URL, to destination: URL) throws {
+        let moving = names(in: source)
+        guard !moving.isEmpty else { return }
+        try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
+        for name in moving {
+            let target = destination.appendingPathComponent(name)
+            if fileManager.fileExists(atPath: target.path) {
+                // A leftover of an earlier, interrupted swap: kept, not overwritten.
+                let aside = gcUser.appendingPathComponent(".history/towns")
+                try fileManager.createDirectory(at: aside, withIntermediateDirectories: true)
+                let kept = aside.appendingPathComponent("\(name).\(DriveSyncStamp.fileStamp(Date())).\(UUID().uuidString.prefix(8))")
+                try fileManager.moveItem(at: target, to: kept)
+            }
+            try fileManager.moveItem(at: source.appendingPathComponent(name), to: target)
+        }
+    }
+}
+
+/// One uploaded state of the shared town's card file set.
+struct SharedTownVersion: Codable, Equatable, Sendable {
+    struct File: Codable, Equatable, Sendable {
+        var md5: String
+        var size: Int
+    }
+
+    /// `<stamp>.<device>.<digest>`, so names sort by time.
+    var id: String
+    /// The head this version was uploaded over; nil for the first.
+    var parent: String?
+    var savedAt: Date
+    var deviceID: String
+    var deviceName: String
+    /// `ST_BUILD_STAMP` of the disc build that wrote this save (contract
+    /// page, "Handshake and build stamp"); nil when the app did not know it.
+    var buildStamp: UInt32?
+    var files: [String: File]
+
+    var digests: [String: String] { files.mapValues(\.md5) }
+
+    /// What a listing shows of the head without downloading it.
+    var properties: [String: String] {
+        ["version": id,
+         "device": SharedTownText.clipped(deviceName),
+         "stamp": SharedTownText.stamp(buildStamp),
+         "savedAt": ISO8601DateFormatter().string(from: savedAt)]
+    }
+}
+
+/// Drive merges a file's properties on update and keeps a key that is left
+/// out, so an absent value is written as "-".
+enum SharedTownText {
+    static let none = "-"
+
+    static func stamp(_ value: UInt32?) -> String {
+        value.map { String(format: "%08X", $0) } ?? none
+    }
+
+    static func stamp(_ text: String?) -> UInt32? {
+        text.flatMap { UInt32($0, radix: 16) }
+    }
+
+    /// Drive allows 124 bytes of UTF-8 for a property's key and value
+    /// together; a value is cut to 80 bytes on a character boundary.
+    static func clipped(_ text: String, bytes: Int = 80) -> String {
+        var result = ""
+        var used = 0
+        for character in text {
+            used += String(character).utf8.count
+            if used > bytes { break }
+            result.append(character)
+        }
+        return result
+    }
+
+    static func optional(_ text: String?) -> String? {
+        guard let text, !text.isEmpty, text != none else { return nil }
+        return text
+    }
+}
+
+/// The head as one listing shows it.
+struct SharedTownHead: Equatable, Sendable {
+    var version: String
+    var deviceName: String?
+    var savedAt: Date?
+    var buildStamp: UInt32?
+
+    init?(entry: DriveEntry) {
+        guard let version = SharedTownText.optional(entry.properties["version"]) else { return nil }
+        self.version = version
+        deviceName = SharedTownText.optional(entry.properties["device"])
+        savedAt = entry.properties["savedAt"].flatMap { ISO8601DateFormatter().date(from: $0) }
+        buildStamp = SharedTownText.stamp(entry.properties["stamp"])
+    }
+}
+
+/// `shared-town/players/<device id>.json`, read from the file's properties.
+struct SharedTownPlayer: Equatable, Sendable {
+    var deviceID: String
+    var deviceName: String
+    var playing: Bool
+    /// When this device took the lock, by its own clock. Every device reads
+    /// the same value, so it orders two claims the same way everywhere.
+    var since: Date?
+    /// The last heartbeat: Drive's modification time of the record.
+    var beat: Date?
+    /// `host:port` the keeper listens on, for joining (BP-ST-D10).
+    var address: String?
+    var buildStamp: UInt32?
+    /// The device this one took the lock over from.
+    var over: String?
+
+    init?(entry: DriveEntry) {
+        guard entry.name.hasSuffix(".json") else { return nil }
+        deviceID = String(entry.name.dropLast(5))
+        deviceName = entry.properties["deviceName"] ?? "another device"
+        playing = entry.properties["playing"] == "1"
+        since = entry.properties["since"].flatMap { ISO8601DateFormatter().date(from: $0) }
+        beat = entry.modified
+        address = SharedTownText.optional(entry.properties["address"])
+        buildStamp = SharedTownText.stamp(entry.properties["stamp"])
+        over = SharedTownText.optional(entry.properties["over"])
+    }
+
+    func isLive(at now: Date) -> Bool {
+        guard playing, let beat else { return false }
+        return now.timeIntervalSince(beat) < SharedTownSync.lockGrace
+    }
+
+    /// True when this claim was made before `other`'s.
+    func claimedBefore(_ other: SharedTownPlayer) -> Bool {
+        let mine = since ?? .distantFuture
+        let theirs = other.since ?? .distantFuture
+        return mine == theirs ? deviceID < other.deviceID : mine < theirs
+    }
+}
+
+/// What this device last had in common with the shared town in Drive.
+struct SharedTownLedger: Codable, Equatable {
+    /// md5 per card file of the version below.
+    var base: [String: String] = [:]
+    var baseVersion: String?
+    /// md5 of `town.json` when it held that version: an unchanged head is
+    /// recognised from the listing, with no download.
+    var headMD5: String?
+    var lastSync: Date?
+    var lockHeld: Bool = false
+    var lockSince: Date?
+    var lockOver: String?
+
+    static func load(from url: URL) -> SharedTownLedger {
+        guard let data = try? Data(contentsOf: url),
+              let ledger = try? JSONDecoder.driveSync.decode(SharedTownLedger.self, from: data) else {
+            return SharedTownLedger()
+        }
+        return ledger
+    }
+
+    func save(to url: URL) {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let data = try? JSONEncoder.driveSync.encode(self) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+}
+
+/// Both sides moved on since they last agreed. Both are in `versions/`.
+struct SharedTownFork: Equatable, Sendable {
+    var local: SharedTownVersion
+    var remote: SharedTownVersion
+}
+
+enum SharedTownSyncResult: Equatable, Sendable {
+    /// No shared town on this device or in Drive.
+    case empty
+    case unchanged
+    case uploaded(SharedTownVersion)
+    case downloaded(SharedTownVersion)
+    /// Drive holds a newer town and downloading was not allowed (mid-play).
+    case behind(SharedTownVersion)
+    case fork(SharedTownFork)
+    /// These card files are mid-write; nothing was sent.
+    case notReady([String])
+}
+
+enum SharedTownKeep: Sendable {
+    case local
+    case remote
+}
+
+enum SharedTownTake: Equatable, Sendable {
+    case taken
+    /// Someone is playing: joining them is the only way in.
+    case heldBy(SharedTownPlayer)
+}
+
+enum SharedTownBeat: Equatable, Sendable {
+    case held
+    /// A second device got in too and has not given way yet.
+    case contested(SharedTownPlayer)
+    /// Another device holds the town now; this one must stop uploading.
+    case lost(SharedTownPlayer)
+    case notHeld
+}
+
+struct SharedTownStatus: Equatable, Sendable {
+    /// Another device that is playing the town right now.
+    var holder: SharedTownPlayer?
+    var holdsLock: Bool
+    var head: SharedTownHead?
+}
+
+actor SharedTownSync {
+    static let folder = ["shared-town"]
+    static let headPath = folder + ["town.json"]
+    /// The lock counts this long after its last heartbeat.
+    static let lockGrace: TimeInterval = 10 * 60
+    static let heartbeatEvery: TimeInterval = 2 * 60
+    /// The wait between writing the record and reading the others again.
+    static let recheckDelay: TimeInterval = 4
+    static let localHistoryKeep = 10
+
+    private let store: DriveSyncStore
+    private let shelf: TownCardShelf
+    private let ledgerURL: URL
+    private let deviceID: String
+    private let deviceName: String
+    private let pause: @Sendable (TimeInterval) async -> Void
+    private let fileManager = FileManager.default
+    /// Drive's clock minus this device's, learned from each record written.
+    private var clockOffset: TimeInterval = 0
+    private var beats = 0
+
+    init(store: DriveSyncStore,
+         gcUser: URL,
+         ledgerURL: URL,
+         deviceID: String,
+         deviceName: String,
+         pause: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) }) {
+        self.store = store
+        self.shelf = TownCardShelf(gcUser: gcUser)
+        self.ledgerURL = ledgerURL
+        self.deviceID = deviceID
+        self.deviceName = deviceName
+        self.pause = pause
+    }
+
+    var ledger: SharedTownLedger { SharedTownLedger.load(from: ledgerURL) }
+
+    // MARK: Local files
+
+    private var localFolder: URL { shelf.folder(of: .shared) }
+
+    private func modificationDate(_ url: URL) -> Date? {
+        (try? fileManager.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+    }
+
+    /// The card files of the shared town on this device, and the names of
+    /// those that do not look like a whole GCI right now.
+    private func readLocal() -> (files: [String: Data], unready: [String]) {
+        var files: [String: Data] = [:]
+        var unready: [String] = []
+        for name in shelf.names(in: localFolder) {
+            guard let data = try? Data(contentsOf: localFolder.appendingPathComponent(name)), GCIFile.looksValid(data) else {
+                unready.append(name)
+                continue
+            }
+            files[name] = data
+        }
+        return (files, unready)
+    }
+
+    /// Size and time of every card file: changes when the game writes the
+    /// card. No network and no hashing, so it can be asked every few seconds.
+    func localSignature() -> String {
+        shelf.names(in: localFolder).map { name -> String in
+            let attributes = try? fileManager.attributesOfItem(atPath: localFolder.appendingPathComponent(name).path)
+            let size = (attributes?[.size] as? NSNumber)?.int64Value ?? -1
+            let time = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            return "\(name):\(size):\(time)"
+        }.joined(separator: "|")
+    }
+
+    /// True when the card differs from the version last in common with Drive.
+    func hasLocalChanges() -> Bool {
+        let local = readLocal()
+        return local.unready.isEmpty && !local.files.isEmpty && local.files.mapValues(DriveSyncHash.md5) != ledger.base
+    }
+
+    // MARK: Store
+
+    /// Brings this device and Drive to the same town when only one of them
+    /// moved on. `download` false is for play: the card in use is never
+    /// replaced under the game.
+    func sync(download: Bool, buildStamp: UInt32? = nil, now: Date = Date()) async throws -> SharedTownSyncResult {
+        let local = readLocal()
+        guard local.unready.isEmpty else { return .notReady(local.unready) }
+        try await store.refresh()
+        var ledger = self.ledger
+        let mine = local.files.mapValues(DriveSyncHash.md5)
+
+        guard let headEntry = try await store.file(Self.headPath) else {
+            if mine.isEmpty { return .empty }
+            return .uploaded(try await upload(local.files, parent: nil, asHead: true, over: nil, buildStamp: buildStamp, now: now))
+        }
+        // The head this device last agreed with needs no download to compare.
+        let unmoved = headEntry.md5 != nil && headEntry.md5 == ledger.headMD5
+        var head: SharedTownVersion?
+        if !unmoved {
+            head = try await version(from: headEntry)
+        }
+        let theirs = head?.digests ?? ledger.base
+
+        if mine == theirs {
+            if let head {
+                ledger.base = theirs
+                ledger.baseVersion = head.id
+                ledger.headMD5 = headEntry.md5
+                ledger.lastSync = now
+                ledger.save(to: ledgerURL)
+            }
+            return .unchanged
+        }
+        if mine.isEmpty || (mine == ledger.base && !unmoved) {
+            let version: SharedTownVersion
+            if let head {
+                version = head
+            } else {
+                version = try await self.version(from: headEntry)
+            }
+            guard download else { return .behind(version) }
+            try await fetch(version, adoptingHead: headEntry.md5, now: now)
+            return .downloaded(version)
+        }
+        if theirs == ledger.base {
+            let parent = head?.id ?? ledger.baseVersion
+            return .uploaded(try await upload(local.files, parent: parent, asHead: true, over: headEntry.md5, buildStamp: buildStamp, now: now))
+        }
+        guard let remote = head else { throw DriveSyncError.badResponse("shared town ledger") }
+        let side = try await upload(local.files, parent: ledger.baseVersion, asHead: false, over: nil, buildStamp: buildStamp, now: now)
+        return .fork(SharedTownFork(local: side, remote: remote))
+    }
+
+    /// The operator's answer to a fork. The side not kept stays in
+    /// `versions/` (and a replaced local card in `.history/shared-town`).
+    func resolve(keep: SharedTownKeep, buildStamp: UInt32? = nil, now: Date = Date()) async throws -> SharedTownSyncResult {
+        let local = readLocal()
+        guard local.unready.isEmpty else { return .notReady(local.unready) }
+        try await store.refresh()
+        guard let headEntry = try await store.file(Self.headPath) else {
+            return try await sync(download: false, buildStamp: buildStamp, now: now)
+        }
+        let remote = try await version(from: headEntry)
+        switch keep {
+        case .remote:
+            try await fetch(remote, adoptingHead: headEntry.md5, now: now)
+            return .downloaded(remote)
+        case .local:
+            guard !local.files.isEmpty else { return .empty }
+            return .uploaded(try await upload(local.files, parent: remote.id, asHead: true, over: headEntry.md5, buildStamp: buildStamp, now: now))
+        }
+    }
+
+    /// Every uploaded version, newest first. Reads the tree as of the last sync.
+    func versionIDs() async throws -> [String] {
+        try await store.files(in: Self.folder + ["versions"])
+            .filter { $0.name.hasSuffix(".json") }
+            .map { String($0.name.dropLast(5)) }
+            .sorted(by: >)
+    }
+
+    /// Puts an older version back on this device. The next `sync` uploads it
+    /// as the newest version; what was on the device goes to local history.
+    func restore(versionID: String) async throws -> SharedTownVersion {
+        try await store.refresh()
+        guard let entry = try await store.file(Self.folder + ["versions", "\(versionID).json"]) else {
+            throw DriveSyncError.badResponse("no version \(versionID)")
+        }
+        let version = try await version(from: entry)
+        try await fetch(version, adoptingHead: nil, now: Date())
+        return version
+    }
+
+    private func version(from entry: DriveEntry) async throws -> SharedTownVersion {
+        let data = try await store.get(entry)
+        guard let version = try? JSONDecoder.driveSync.decode(SharedTownVersion.self, from: data) else {
+            throw DriveSyncError.badResponse(entry.name)
+        }
+        return version
+    }
+
+    /// `over` is the md5 of the head this upload replaces (nil: no head
+    /// yet). Drive has no conditional write, so the head is read once more
+    /// just before it is written; a head that moved meanwhile is left alone
+    /// and the next sync reports the fork.
+    private func upload(_ files: [String: Data], parent: String?, asHead: Bool, over: String?, buildStamp: UInt32?, now: Date) async throws -> SharedTownVersion {
+        var refs: [String: SharedTownVersion.File] = [:]
+        for name in files.keys.sorted() {
+            guard let data = files[name] else { continue }
+            let md5 = DriveSyncHash.md5(data)
+            let path = Self.folder + ["files", "\(md5).\(name)"]
+            if try await store.file(path) == nil {
+                try await store.put(data, at: path, modified: modificationDate(localFolder.appendingPathComponent(name)), properties: ["device": String(deviceName.prefix(60))])
+            }
+            refs[name] = SharedTownVersion.File(md5: md5, size: data.count)
+        }
+        let listing = refs.keys.sorted().map { "\($0):\(refs[$0]?.md5 ?? "")" }.joined(separator: "\n")
+        let digest = String(DriveSyncHash.md5(Data(listing.utf8)).prefix(8))
+        let tag = DriveSyncStamp.tag(deviceName)
+        let versions = Self.folder + ["versions"]
+
+        if !asHead {
+            // A fork asked about twice is still one side version.
+            let suffix = ".\(tag).\(digest).json"
+            if let existing = try await store.files(in: versions).first(where: { $0.name.hasSuffix(suffix) }) {
+                return try await version(from: existing)
+            }
+        }
+        // A side version was played offline: it is as old as its card, not
+        // as the moment the fork was found.
+        let written = files.keys.compactMap { modificationDate(localFolder.appendingPathComponent($0)) }.max()
+        let saved = asHead ? now : (written ?? now)
+        let version = SharedTownVersion(id: "\(DriveSyncStamp.fileStamp(now)).\(tag).\(digest)",
+                                        parent: parent,
+                                        savedAt: Date(timeIntervalSince1970: saved.timeIntervalSince1970.rounded(.down)),
+                                        deviceID: deviceID,
+                                        deviceName: deviceName,
+                                        buildStamp: buildStamp,
+                                        files: refs)
+        let bytes = try JSONEncoder.driveSync.encode(version)
+        try await store.put(bytes, at: versions + ["\(version.id).json"], modified: nil, properties: version.properties)
+        if asHead {
+            try await store.refresh()
+            guard try await store.file(Self.headPath)?.md5 == over else {
+                throw DriveSyncError.badResponse("the shared town changed in Drive during the upload")
+            }
+            // Last, so the head never names a file that is not in Drive yet.
+            let head = try await store.put(bytes, at: Self.headPath, modified: nil, properties: version.properties)
+            var ledger = self.ledger
+            ledger.base = version.digests
+            ledger.baseVersion = version.id
+            ledger.headMD5 = head.md5 ?? DriveSyncHash.md5(bytes)
+            ledger.lastSync = now
+            ledger.save(to: ledgerURL)
+        }
+        return version
+    }
+
+    /// Makes the local card `version`. Everything is downloaded and checked
+    /// before the first local file is touched. `adoptingHead` is the md5 of
+    /// `town.json` when `version` is the head; nil leaves the ledger alone.
+    private func fetch(_ version: SharedTownVersion, adoptingHead headMD5: String?, now: Date) async throws {
+        let folder = localFolder
+        let present = shelf.names(in: folder)
+        var incoming: [String: Data] = [:]
+        for name in version.files.keys.sorted() {
+            guard let ref = version.files[name] else { continue }
+            if let data = try? Data(contentsOf: folder.appendingPathComponent(name)), DriveSyncHash.md5(data) == ref.md5 { continue }
+            guard let entry = try await store.file(Self.folder + ["files", "\(ref.md5).\(name)"]) else {
+                throw DriveSyncError.badResponse("\(name) of \(version.id) is not in Drive")
+            }
+            let data = try await store.get(entry)
+            guard GCIFile.looksValid(data), DriveSyncHash.md5(data) == ref.md5 else {
+                throw DriveSyncError.corruptDownload(name)
+            }
+            incoming[name] = data
+        }
+        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in present where incoming[name] != nil || version.files[name] == nil {
+            keepLocalHistory(of: folder.appendingPathComponent(name))
+            if version.files[name] == nil {
+                try fileManager.removeItem(at: folder.appendingPathComponent(name))
+            }
+        }
+        for (name, data) in incoming {
+            let url = folder.appendingPathComponent(name)
+            try data.write(to: url, options: .atomic)
+            try? fileManager.setAttributes([.modificationDate: version.savedAt], ofItemAtPath: url.path)
+        }
+        guard let headMD5 else { return }
+        var ledger = self.ledger
+        ledger.base = version.digests
+        ledger.baseVersion = version.id
+        ledger.headMD5 = headMD5
+        ledger.lastSync = now
+        ledger.save(to: ledgerURL)
+    }
+
+    /// `.history/shared-town/<name>.gci.<stamp>`, newest ten per file.
+    private func keepLocalHistory(of url: URL) {
+        let folder = shelf.gcUser.appendingPathComponent(".history/shared-town")
+        let name = url.lastPathComponent
+        try? fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+        let copy = folder.appendingPathComponent("\(name).\(DriveSyncStamp.fileStamp(modificationDate(url) ?? Date()))")
+        if !fileManager.fileExists(atPath: copy.path) {
+            try? fileManager.copyItem(at: url, to: copy)
+        }
+        let kept = ((try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasPrefix("\(name).") }.sorted(by: >)
+        for stale in kept.dropFirst(Self.localHistoryKeep) {
+            try? fileManager.removeItem(at: folder.appendingPathComponent(stale))
+        }
+    }
+
+    // MARK: Lock
+
+    private static let players = folder + ["players"]
+
+    /// `now` is passed by tests; the app leaves it nil and gets this
+    /// device's clock corrected to Drive's.
+    private func clock(_ now: Date?) -> Date {
+        now ?? Date().addingTimeInterval(clockOffset)
+    }
+
+    /// Other devices whose playing record still counts, earliest claim first.
+    private func liveOthers(at now: Date) async throws -> [SharedTownPlayer] {
+        try await store.files(in: Self.players)
+            .compactMap(SharedTownPlayer.init(entry:))
+            .filter { $0.deviceID != deviceID && $0.isLive(at: now) }
+            .sorted { $0.claimedBefore($1) }
+    }
+
+    private func writeRecord(playing: Bool, since: Date?, over: String?, address: String?, buildStamp: UInt32?, now: Date?) async throws {
+        beats += 1
+        let properties = ["deviceName": SharedTownText.clipped(deviceName),
+                          "playing": playing ? "1" : "0",
+                          "since": since.map { ISO8601DateFormatter().string(from: $0) } ?? SharedTownText.none,
+                          "address": SharedTownText.clipped(address ?? SharedTownText.none),
+                          "stamp": SharedTownText.stamp(buildStamp),
+                          "over": over ?? SharedTownText.none]
+        // The beat count makes every heartbeat new content, so Drive moves
+        // the modification time even when nothing else changed.
+        var content = properties
+        content["beat"] = "\(beats) \(UUID().uuidString)"
+        let data = try JSONEncoder.driveSync.encode(content)
+        let before = Date()
+        let entry = try await store.put(data, at: Self.players + ["\(deviceID).json"], modified: now, properties: properties)
+        if now == nil, let stamped = entry.modified {
+            clockOffset = stamped.timeIntervalSince(before)
+        }
+    }
+
+    /// Who is playing and what Drive holds. One listing, no download.
+    func status(now: Date? = nil) async throws -> SharedTownStatus {
+        try await store.refresh()
+        let head = try await store.file(Self.headPath).flatMap(SharedTownHead.init(entry:))
+        return SharedTownStatus(holder: try await liveOthers(at: clock(now)).first, holdsLock: ledger.lockHeld, head: head)
+    }
+
+    /// Takes the lock when nobody is playing, or over whoever is when
+    /// `takeOver` is set (the operator was warned). Returns after the
+    /// re-check, a few seconds later.
+    func take(address: String?, buildStamp: UInt32? = nil, takeOver: Bool = false, now: Date? = nil) async throws -> SharedTownTake {
+        try await store.refresh()
+        let holder = try await liveOthers(at: clock(now)).first
+        if let holder, !takeOver { return .heldBy(holder) }
+        try await claim(over: holder?.deviceID, address: address, buildStamp: buildStamp, now: now)
+        await pause(Self.recheckDelay)
+        return try await recheck(now: now?.addingTimeInterval(Self.recheckDelay))
+    }
+
+    /// The write half of `take`.
+    func claim(over: String?, address: String?, buildStamp: UInt32?, now: Date?) async throws {
+        let since = clock(now)
+        try await writeRecord(playing: true, since: since, over: over, address: address, buildStamp: buildStamp, now: now)
+        var ledger = self.ledger
+        ledger.lockHeld = true
+        ledger.lockSince = since
+        ledger.lockOver = over
+        ledger.save(to: ledgerURL)
+    }
+
+    /// The read half of `take`: gives way to a device that claimed first.
+    func recheck(now: Date?) async throws -> SharedTownTake {
+        try await store.refresh()
+        if let winner = try await rival(at: clock(now)).winner {
+            // The answer stands even when the record could not be cleared:
+            // it runs out by itself.
+            try? await release(now: now)
+            return .heldBy(winner)
+        }
+        return .taken
+    }
+
+    /// Of the other live records: the one this device must give way to, or
+    /// failing that one that should give way to this device.
+    private func rival(at now: Date) async throws -> (winner: SharedTownPlayer?, loser: SharedTownPlayer?) {
+        let ledger = self.ledger
+        var loser: SharedTownPlayer?
+        for other in try await liveOthers(at: now) {
+            let mine = ledger.lockSince ?? .distantFuture
+            let theirs = other.since ?? .distantFuture
+            let otherFirst = theirs == mine ? other.deviceID < deviceID : theirs < mine
+            if other.over == deviceID && !otherFirst { return (other, nil) }   // took over from this device
+            if ledger.lockOver == other.deviceID { continue }                  // this device took over from it
+            if otherFirst { return (other, nil) }
+            loser = loser ?? other
+        }
+        return (nil, loser)
+    }
+
+    /// Renews the lock. Call every `heartbeatEvery` while playing.
+    func heartbeat(address: String?, buildStamp: UInt32? = nil, now: Date? = nil) async throws -> SharedTownBeat {
+        guard ledger.lockHeld else { return .notHeld }
+        try await store.refresh()
+        let time = clock(now)
+        // This device went quiet for longer than the grace (suspended, no
+        // network) and someone took the town meanwhile, as they may: it is
+        // theirs, whoever claimed first.
+        let own = try await store.files(in: Self.players).compactMap(SharedTownPlayer.init(entry:)).first { $0.deviceID == deviceID }
+        if own?.isLive(at: time) != true, let holder = try await liveOthers(at: time).first {
+            try? await release(now: now)
+            return .lost(holder)
+        }
+        let rivals = try await rival(at: time)
+        if let winner = rivals.winner {
+            try? await release(now: now)
+            return .lost(winner)
+        }
+        let ledger = self.ledger
+        try await writeRecord(playing: true, since: ledger.lockSince, over: ledger.lockOver, address: address, buildStamp: buildStamp, now: now)
+        return rivals.loser.map(SharedTownBeat.contested) ?? .held
+    }
+
+    /// Gives the lock back (the session ended, or another device has it).
+    func release(now: Date? = nil) async throws {
+        var ledger = self.ledger
+        ledger.lockHeld = false
+        ledger.lockSince = nil
+        ledger.lockOver = nil
+        ledger.save(to: ledgerURL)
+        try await writeRecord(playing: false, since: nil, over: nil, address: nil, buildStamp: nil, now: now)
     }
 }
