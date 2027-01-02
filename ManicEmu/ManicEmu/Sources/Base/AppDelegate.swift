@@ -64,6 +64,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         //启动游戏手柄监听
         ExternalGameControllerManager.shared.startMonitoring()
         
+        //Manic MP: the Animal Crossing shared-town pipe follows every game start (BP-ST-I3)
+        ACSTLinkPipe.shared.activate()
+        
         //Start listening for game controller or keyboard clicks.
         FocusKeyObserver.shared.start()
         FocusSystem.shared.moveHintTitle = R.string.localizable.focusHintMove()
