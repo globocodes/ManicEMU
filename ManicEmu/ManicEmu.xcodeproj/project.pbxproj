@@ -641,6 +641,11 @@
 		579094DC303C7D9100A53656 /* EmulatorInteractionKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5781F5442EF1383F00916D8B /* EmulatorInteractionKit.swift */; };
 		579094DD303C7D9100A53656 /* MS.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5706B03F2DFBEC2E0066122E /* MS.swift */; };
 		579094DE303C7D9100A53656 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5A001F224555A5F006E0F0E /* AppDelegate.swift */; };
+		AC5711FEC05D0B99A13F72CB /* ACSTLinkContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC57225E142BEE54A19B3708 /* ACSTLinkContract.swift */; };
+		AC57A9E4E7ACBA445FF11274 /* ACSTLinkPipeCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC5746F4B996735E92A0AD50 /* ACSTLinkPipeCore.swift */; };
+		AC57E8980ACF1AC5F1D5D3AA /* ACSTEchoProof.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC578997B02A8B9B3CDCC6A1 /* ACSTEchoProof.swift */; };
+		AC574FEB8812D5A9E5BBC628 /* ACSTLinkTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC5752479F6EB3658DD9B387 /* ACSTLinkTransport.swift */; };
+		AC57A62FA9FB19685A609D17 /* ACSTLinkPipe.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC577936F5E9D8B364A8B57B /* ACSTLinkPipe.swift */; };
 		579094DF303C7D9100A53656 /* OnlineCoverManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 575A39CD2DCD00FE00B28FC2 /* OnlineCoverManager.swift */; };
 		579094E0303C7D9100A53656 /* MappingInputPopupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5720D1C22DBA01740090C0F6 /* MappingInputPopupView.swift */; };
 		579094E1303C7D9100A53656 /* GamesToolView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57E0C19D2D562F8600962555 /* GamesToolView.swift */; };
@@ -1253,6 +1258,11 @@
 		57CDCEC72FD5CBD3005BA4C8 /* EmulatorInteractionKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5781F5442EF1383F00916D8B /* EmulatorInteractionKit.swift */; };
 		57CDCEC82FD5CBD3005BA4C8 /* MS.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5706B03F2DFBEC2E0066122E /* MS.swift */; };
 		57CDCEC92FD5CBD3005BA4C8 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5A001F224555A5F006E0F0E /* AppDelegate.swift */; };
+		AC574BF8BD128651657E5C6E /* ACSTLinkContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC57225E142BEE54A19B3708 /* ACSTLinkContract.swift */; };
+		AC573F3052C491EDE6280823 /* ACSTLinkPipeCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC5746F4B996735E92A0AD50 /* ACSTLinkPipeCore.swift */; };
+		AC574375683FD8EA1BFD16E6 /* ACSTEchoProof.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC578997B02A8B9B3CDCC6A1 /* ACSTEchoProof.swift */; };
+		AC57FD94348A7090564AA1F2 /* ACSTLinkTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC5752479F6EB3658DD9B387 /* ACSTLinkTransport.swift */; };
+		AC579E562AB250E558878A62 /* ACSTLinkPipe.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC577936F5E9D8B364A8B57B /* ACSTLinkPipe.swift */; };
 		57CDCECA2FD5CBD3005BA4C8 /* OnlineCoverManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 575A39CD2DCD00FE00B28FC2 /* OnlineCoverManager.swift */; };
 		57CDCECC2FD5CBD3005BA4C8 /* MappingInputPopupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5720D1C22DBA01740090C0F6 /* MappingInputPopupView.swift */; };
 		57CDCECD2FD5CBD3005BA4C8 /* GamesToolView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57E0C19D2D562F8600962555 /* GamesToolView.swift */; };
@@ -1518,6 +1528,11 @@
 		A58C3F4B248E3DB50099E068 /* Constants.swift in Sources */ = {isa = PBXBuildFile; fileRef = A58C3F4A248E3DB50099E068 /* Constants.swift */; };
 		A58C3F4F248E44AF0099E068 /* UIDeviceExtensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A58C3F4E248E44AF0099E068 /* UIDeviceExtensions.swift */; };
 		A5A001F324555A5F006E0F0E /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5A001F224555A5F006E0F0E /* AppDelegate.swift */; };
+		AC5728C2ADF117D315015D9F /* ACSTLinkContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC57225E142BEE54A19B3708 /* ACSTLinkContract.swift */; };
+		AC57B1AD93BADA3044962447 /* ACSTLinkPipeCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC5746F4B996735E92A0AD50 /* ACSTLinkPipeCore.swift */; };
+		AC5702FC2718941DCF830F34 /* ACSTEchoProof.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC578997B02A8B9B3CDCC6A1 /* ACSTEchoProof.swift */; };
+		AC57B77CB64736381FDE73B8 /* ACSTLinkTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC5752479F6EB3658DD9B387 /* ACSTLinkTransport.swift */; };
+		AC5796748985E065F6ADD3F1 /* ACSTLinkPipe.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC577936F5E9D8B364A8B57B /* ACSTLinkPipe.swift */; };
 		A5A001FC24555A5F006E0F0E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A5A001FB24555A5F006E0F0E /* Assets.xcassets */; };
 		A5A001FF24555A5F006E0F0E /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = A5A001FD24555A5F006E0F0E /* LaunchScreen.storyboard */; };
 		A5C889642574D82E00149D82 /* DispatchQueueExtensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5C889632574D82E00149D82 /* DispatchQueueExtensions.swift */; };
@@ -6588,6 +6603,11 @@
 		A58C3F4E248E44AF0099E068 /* UIDeviceExtensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIDeviceExtensions.swift; sourceTree = "<group>"; };
 		A5A001EF24555A5F006E0F0E /* ManicEmu.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ManicEmu.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A5A001F224555A5F006E0F0E /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		AC57225E142BEE54A19B3708 /* ACSTLinkContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ACSTLinkContract.swift; sourceTree = "<group>"; };
+		AC5746F4B996735E92A0AD50 /* ACSTLinkPipeCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ACSTLinkPipeCore.swift; sourceTree = "<group>"; };
+		AC578997B02A8B9B3CDCC6A1 /* ACSTEchoProof.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ACSTEchoProof.swift; sourceTree = "<group>"; };
+		AC5752479F6EB3658DD9B387 /* ACSTLinkTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ACSTLinkTransport.swift; sourceTree = "<group>"; };
+		AC577936F5E9D8B364A8B57B /* ACSTLinkPipe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ACSTLinkPipe.swift; sourceTree = "<group>"; };
 		A5A001FB24555A5F006E0F0E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A5A001FE24555A5F006E0F0E /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		A5A0020024555A5F006E0F0E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -7126,6 +7146,26 @@
 				5781F46D2EED6DBC00916D8B /* Shader.swift */,
 			);
 			path = Models;
+			sourceTree = "<group>";
+		};
+		AC57B98C74059D5414DA99FD /* ACSharedTown */ = {
+			isa = PBXGroup;
+			children = (
+				AC57D30C17F80E9F3BBD845E /* Link */,
+			);
+			path = ACSharedTown;
+			sourceTree = "<group>";
+		};
+		AC57D30C17F80E9F3BBD845E /* Link */ = {
+			isa = PBXGroup;
+			children = (
+				AC57225E142BEE54A19B3708 /* ACSTLinkContract.swift */,
+				AC5746F4B996735E92A0AD50 /* ACSTLinkPipeCore.swift */,
+				AC578997B02A8B9B3CDCC6A1 /* ACSTEchoProof.swift */,
+				AC5752479F6EB3658DD9B387 /* ACSTLinkTransport.swift */,
+				AC577936F5E9D8B364A8B57B /* ACSTLinkPipe.swift */,
+			);
+			path = Link;
 			sourceTree = "<group>";
 		};
 		578F28712F377FBB00D2D998 /* OnlinePlay */ = {
@@ -12871,6 +12911,7 @@
 				57D7CF292EA5DB7B00F41540 /* TriggerPro */,
 				570CF87D2EEB092B00696C1B /* Shaders */,
 				578F28712F377FBB00D2D998 /* OnlinePlay */,
+				AC57B98C74059D5414DA99FD /* ACSharedTown */,
 			);
 			path = Business;
 			sourceTree = "<group>";
@@ -13831,6 +13872,11 @@
 				579094DC303C7D9100A53656 /* EmulatorInteractionKit.swift in Sources */,
 				579094DD303C7D9100A53656 /* MS.swift in Sources */,
 				579094DE303C7D9100A53656 /* AppDelegate.swift in Sources */,
+				AC5711FEC05D0B99A13F72CB /* ACSTLinkContract.swift in Sources */,
+				AC57A9E4E7ACBA445FF11274 /* ACSTLinkPipeCore.swift in Sources */,
+				AC57E8980ACF1AC5F1D5D3AA /* ACSTEchoProof.swift in Sources */,
+				AC574FEB8812D5A9E5BBC628 /* ACSTLinkTransport.swift in Sources */,
+				AC57A62FA9FB19685A609D17 /* ACSTLinkPipe.swift in Sources */,
 				579094DF303C7D9100A53656 /* OnlineCoverManager.swift in Sources */,
 				579094E0303C7D9100A53656 /* MappingInputPopupView.swift in Sources */,
 				579094E1303C7D9100A53656 /* GamesToolView.swift in Sources */,
@@ -14281,6 +14327,11 @@
 				57CDCEC72FD5CBD3005BA4C8 /* EmulatorInteractionKit.swift in Sources */,
 				57CDCEC82FD5CBD3005BA4C8 /* MS.swift in Sources */,
 				57CDCEC92FD5CBD3005BA4C8 /* AppDelegate.swift in Sources */,
+				AC574BF8BD128651657E5C6E /* ACSTLinkContract.swift in Sources */,
+				AC573F3052C491EDE6280823 /* ACSTLinkPipeCore.swift in Sources */,
+				AC574375683FD8EA1BFD16E6 /* ACSTEchoProof.swift in Sources */,
+				AC57FD94348A7090564AA1F2 /* ACSTLinkTransport.swift in Sources */,
+				AC579E562AB250E558878A62 /* ACSTLinkPipe.swift in Sources */,
 				57CDCECA2FD5CBD3005BA4C8 /* OnlineCoverManager.swift in Sources */,
 				57CDCECC2FD5CBD3005BA4C8 /* MappingInputPopupView.swift in Sources */,
 				57CDCECD2FD5CBD3005BA4C8 /* GamesToolView.swift in Sources */,
@@ -14694,6 +14745,11 @@
 				5781F5462EF1384500916D8B /* EmulatorInteractionKit.swift in Sources */,
 				5706B0402DFBEC300066122E /* MS.swift in Sources */,
 				A5A001F324555A5F006E0F0E /* AppDelegate.swift in Sources */,
+				AC5728C2ADF117D315015D9F /* ACSTLinkContract.swift in Sources */,
+				AC57B1AD93BADA3044962447 /* ACSTLinkPipeCore.swift in Sources */,
+				AC5702FC2718941DCF830F34 /* ACSTEchoProof.swift in Sources */,
+				AC57B77CB64736381FDE73B8 /* ACSTLinkTransport.swift in Sources */,
+				AC5796748985E065F6ADD3F1 /* ACSTLinkPipe.swift in Sources */,
 				575A39CE2DCD011500B28FC2 /* OnlineCoverManager.swift in Sources */,
 				5720D1C32DBA01990090C0F6 /* MappingInputPopupView.swift in Sources */,
 				57E0C19E2D562F8600962555 /* GamesToolView.swift in Sources */,
